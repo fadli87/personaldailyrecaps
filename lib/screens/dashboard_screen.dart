@@ -26,7 +26,9 @@ class DashboardScreen extends ConsumerWidget {
         onRefresh: () async {
           ref.invalidate(recapsProvider);
           ref.invalidate(platformDistributionProvider);
+          ref.invalidate(accountBalancesProvider);
           try {
+            await SyncService.sync();
             await ref.read(recapsProvider.future);
             await ref.read(platformDistributionProvider.future);
           } catch (_) {}
@@ -62,39 +64,57 @@ class DashboardScreen extends ConsumerWidget {
               ),
               data: (platformData) {
                 if (recaps.isEmpty) {
-                  return ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    children: [
-                      const SizedBox(height: 180),
-                      const Center(
-                        child: Column(
-                          children: [
-                            Icon(Icons.assignment_late_outlined,
-                                size: 64, color: Colors.grey),
-                            SizedBox(height: 16),
-                            Text(
-                              'Belum ada data transaksi.',
+                  return LayoutBuilder(
+                    builder: (context, constraints) {
+                      return ListView(
+                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: [
+                          _buildHeader(context, ref),
+                          const SizedBox(height: 24),
+                          _buildAccountBalances(context, null, ref),
+                          const SizedBox(height: 24),
+                          _buildFinanceAndServiceQuickCards(context, ref),
+                          const SizedBox(height: 48),
+                          Center(
+                            child: Column(
+                              children: [
+                                Icon(Icons.assignment_late_outlined,
+                                    size: 56, color: Colors.grey.shade400),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'Belum ada data rekap harian hari ini.',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    color: Colors.grey.shade600,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Ketuk tombol (+) di bawah untuk memulai shift kerja.',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.grey.shade500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 80),
+                          Center(
+                            child: Text(
+                              '© 2026 D\'Azhars Studio. All Rights Reserved.',
                               style: TextStyle(
-                                fontSize: 16,
-                                color: Colors.grey,
-                                fontWeight: FontWeight.bold,
+                                fontSize: 11,
+                                color: Colors.blueGrey.shade300,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 100),
-                      Center(
-                        child: Text(
-                          '© 2026 D\'Azhars Studio. All Rights Reserved.',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: Colors.blueGrey.shade300,
-                            fontWeight: FontWeight.w600,
                           ),
-                        ),
-                      ),
-                    ],
+                        ],
+                      );
+                    },
                   );
                 }
 
@@ -1293,26 +1313,51 @@ class DashboardScreen extends ConsumerWidget {
   }
 
   Widget _buildAccountBalances(
-      BuildContext context, DailyRecap latest, WidgetRef ref) {
+      BuildContext context, DailyRecap? latest, WidgetRef ref) {
+    final balancesAsync = ref.watch(accountBalancesProvider);
+    final balances = balancesAsync.asData?.value ?? [];
+
+    double getLiveBal(String keyword, [String? excludeKeyword]) {
+      for (final b in balances) {
+        final n = b.name.toLowerCase();
+        if (n.contains(keyword)) {
+          if (excludeKeyword != null && n.contains(excludeKeyword)) continue;
+          return b.balance.toDouble();
+        }
+      }
+      return 0.0;
+    }
+
+    final double cashVal = balances.isNotEmpty
+        ? (getLiveBal('tunai', 'grab') != 0 ? getLiveBal('tunai', 'grab') : getLiveBal('cash'))
+        : (latest?.cashAkhir ?? 0.0);
+    final double spVal = balances.isNotEmpty ? getLiveBal('shopee') : (latest?.saldoAkhirApp ?? 0.0);
+    final double grabTunaiVal = balances.isNotEmpty ? getLiveBal('grab tunai') : (latest?.saldoAkhirGrabTunai ?? 0.0);
+    final double grabKreditVal = balances.isNotEmpty ? getLiveBal('grab kredit') : (latest?.saldoAkhirGrabKredit ?? 0.0);
+    final double grabOvoVal = balances.isNotEmpty ? getLiveBal('ovo') : (latest?.saldoAkhirGrabOvo ?? 0.0);
+    final double bcaVal = balances.isNotEmpty ? getLiveBal('bca', 'cadangan') : (latest?.saldoAkhirBca ?? 0.0);
+    final double bcaCadanganVal = getLiveBal('cadangan');
+
     final wallets = [
-      _WalletBalanceItem('cash', 'Kas Tunai', latest.cashAkhir,
+      _WalletBalanceItem('cash', 'Kas Tunai', cashVal,
           Icons.money_outlined, Colors.teal),
-      _WalletBalanceItem('shopeefood', 'ShopeeFood', latest.saldoAkhirApp,
+      _WalletBalanceItem('shopeefood', 'ShopeeFood', spVal,
           Icons.fastfood_outlined, Colors.orange),
-      _WalletBalanceItem('grab_tunai', 'Grab Tunai', latest.saldoAkhirGrabTunai,
+      _WalletBalanceItem('grab_tunai', 'Grab Tunai', grabTunaiVal,
           Icons.account_balance_wallet_outlined, Colors.green),
       _WalletBalanceItem(
           'grab_kredit',
           'Grab Kredit',
-          latest.saldoAkhirGrabKredit,
+          grabKreditVal,
           Icons.local_taxi_outlined,
           Colors.lightGreen),
-      _WalletBalanceItem('grab_ovo', 'Grab OVO', latest.saldoAkhirGrabOvo,
+      _WalletBalanceItem('grab_ovo', 'Grab OVO', grabOvoVal,
           Icons.phone_android_outlined, Colors.purple),
-      _WalletBalanceItem('mandiri', 'Bank Mandiri', latest.saldoAkhirMandiri,
-          Icons.account_balance_wallet_outlined, Colors.blue),
-      _WalletBalanceItem('bca', 'Bank BCA', latest.saldoAkhirBca,
+      _WalletBalanceItem('bca', 'Bank BCA', bcaVal,
           Icons.account_balance_outlined, Colors.indigo),
+      if (bcaCadanganVal != 0)
+        _WalletBalanceItem('bca_cadangan', 'BCA Dana Cadangan', bcaCadanganVal,
+            Icons.savings_outlined, Colors.cyan),
     ];
 
     return Column(

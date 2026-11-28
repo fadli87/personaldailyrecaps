@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:sqflite/sqflite.dart';
 import '../providers/finance_providers.dart';
 import '../providers/recap_providers.dart';
+import '../services/local_db.dart';
 import '../services/sync_service.dart';
 import 'pin_lock_screen.dart';
 import 'login_screen.dart';
@@ -379,31 +380,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       ),
                     ],
                   ),
-                  const Divider(height: 24),
-                  const Text(
-                    'Bank Mandiri',
-                    style: TextStyle(
-                        fontWeight: FontWeight.bold, color: Colors.teal),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _mandiriAccCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Nomor Rekening Mandiri',
-                      prefixIcon: Icon(Icons.credit_card),
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _mandiriNameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Nama Pemilik Rekening',
-                      prefixIcon: Icon(Icons.badge_outlined),
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
                   const Divider(height: 32),
                   const Text(
                     'Bank BCA',
@@ -721,6 +697,56 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             ),
           ),
           const SizedBox(height: 24),
+          // ZONA BERBAHAYA
+          Card(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: Colors.red.shade200),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.warning_amber_rounded, color: Colors.red.shade700),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Zona Berbahaya',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: Colors.red.shade700,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Reset data rekap kerja dan keuangan SF Daily. File cadangan akan otomatis diekspor sebelum penghapusan.',
+                    style: TextStyle(fontSize: 12, color: Colors.black54),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.red,
+                        side: const BorderSide(color: Colors.red),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      icon: const Icon(Icons.delete_forever),
+                      label: const Text('RESET DATA REKAP & KEUANGAN'),
+                      onPressed: () => _showResetSfDataDialog(context),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 24),
           const Center(
             child: Text(
               'Aplikasi Rekap Harian v1.0.0\n© 2026 D\'Azhars Studio',
@@ -1004,6 +1030,218 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           SnackBar(
             content: Text('Gagal mengekspor CSV: $e'),
             backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
+  void _showResetSfDataDialog(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.warning_amber_rounded, color: Colors.red, size: 28),
+                    SizedBox(width: 8),
+                    Text(
+                      'Pilih Jenis Reset Data',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.red),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Cadangan database SQLite akan otomatis dibuat dan dibagikan sebelum data dihapus. Akun Supabase dan PIN aplikasi tetap aman dipertahankan.',
+                  style: TextStyle(fontSize: 13, color: Colors.black87),
+                ),
+                const SizedBox(height: 20),
+                ListTile(
+                  tileColor: Colors.grey.withOpacity(0.08),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  leading: const Icon(Icons.phone_android, color: Colors.orange),
+                  title: const Text('1. Hapus Data di Perangkat Saja', style: TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: const Text('Kosongkan data lokal HP. Data server tetap ada.'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _proceedSfResetFlow(isServerIncluded: false);
+                  },
+                ),
+                const SizedBox(height: 12),
+                ListTile(
+                  tileColor: Colors.red.withOpacity(0.08),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  leading: const Icon(Icons.cloud_off, color: Colors.red),
+                  title: const Text('2. Hapus Semua Data (Perangkat & Server)', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
+                  subtitle: const Text('Reset total rekap dan transaksi di HP dan Supabase Cloud.'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _proceedSfResetFlow(isServerIncluded: true);
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _proceedSfResetFlow({required bool isServerIncluded}) async {
+    // 1. Ekspor cadangan database dulu
+    await _backupDatabase();
+
+    // 2. Cek PIN jika aktif
+    final prefs = await SharedPreferences.getInstance();
+    final isPinEnabled = prefs.getBool('pin_lock_enabled') ?? false;
+    final hasPin = prefs.getString('app_pin') != null;
+
+    if (isPinEnabled && hasPin) {
+      if (!mounted) return;
+      final pinResult = await Navigator.push<bool>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => const PinLockScreen(mode: PinMode.normalLock),
+        ),
+      );
+      if (pinResult != true) return;
+    }
+
+    if (!mounted) return;
+
+    // 3. Konfirmasi teks HAPUS
+    final confirmController = TextEditingController();
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Konfirmasi Reset', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                isServerIncluded
+                    ? 'PERINGATAN: Semua rekap dan transaksi SF Daily di HP dan Server Cloud akan DIHAPUS PERMANEN.'
+                    : 'Semua rekap dan transaksi di perangkat ini akan DIHAPUS.',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 12),
+              const Text('Ketik kata "HAPUS" dengan huruf kapital di bawah untuk melanjutkan:'),
+              const SizedBox(height: 10),
+              TextField(
+                controller: confirmController,
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  hintText: 'HAPUS',
+                ),
+                onChanged: (_) => setDlgState(() {}),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: confirmController.text.trim() == 'HAPUS'
+                  ? () => Navigator.pop(ctx, true)
+                  : null,
+              child: const Text('HAPUS DATA SEKARANG'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    // 4. Eksekusi
+    try {
+      if (isServerIncluded) {
+        final client = Supabase.instance.client;
+        if (client.auth.currentUser != null) {
+          final uid = client.auth.currentUser!.id;
+          final serverTables = [
+            'daily_order',
+            'petty_cash_item',
+            'daily_extra',
+            'daily_recap',
+            'transactions',
+            'fuel_fillings',
+            'vehicle_logs',
+            'service_items',
+            'vehicles',
+            'accounts',
+          ];
+          for (final t in serverTables) {
+            try {
+              await client.from(t).delete().eq('user_id', uid);
+            } catch (err) {
+              debugPrint('Server reset $t dilewati: $err');
+            }
+          }
+        }
+      }
+
+      final db = await LocalDb.instance.database;
+      await db.transaction((txn) async {
+        final tables = [
+          'daily_order',
+          'petty_cash_item',
+          'daily_extra',
+          'daily_recap',
+          'transactions',
+          'fuel_fillings',
+          'vehicle_logs',
+          'service_items',
+          'vehicles',
+          'accounts',
+          'pending_deletions',
+        ];
+        for (final table in tables) {
+          try {
+            await txn.delete(table);
+          } catch (e) {
+            debugPrint('Reset lokal $table dilewati: $e');
+          }
+        }
+      });
+
+      ref.invalidate(recapsProvider);
+      ref.invalidate(accountsProvider);
+      ref.invalidate(accountBalancesProvider);
+      ref.invalidate(vehiclesProvider);
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(isServerIncluded
+                ? 'Semua data SF Daily di HP & Server berhasil direset bersih.'
+                : 'Data lokal SF Daily berhasil direset.'),
+            backgroundColor: const Color(0xFF2E7D32),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal mereset data: $e'),
+            backgroundColor: Colors.red,
           ),
         );
       }

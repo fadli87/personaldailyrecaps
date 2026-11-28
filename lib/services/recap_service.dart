@@ -1,5 +1,6 @@
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
+
 import '../models/daily_recap.dart';
 import '../models/daily_order.dart';
 import '../models/petty_cash_item.dart';
@@ -180,11 +181,11 @@ class RecapService {
   Future<void> upsertOrder(DailyOrder order) async {
     final db = await LocalDb.instance.database;
     final nowStr = DateTime.now().toIso8601String();
+    final String effectiveOrderId = order.id ?? const Uuid().v4();
 
     if (order.id == null) {
-      final newId = const Uuid().v4();
       final data = order.toInsertMap()
-        ..['id'] = newId
+        ..['id'] = effectiveOrderId
         ..['created_at'] = nowStr
         ..['is_synced'] = 0;
       await db.insert('daily_order', data);
@@ -200,6 +201,14 @@ class RecapService {
       );
     }
 
+    // POSTING KE TRANSACTIONS LEDGER:
+    // Menghubungkan pemasukan / pengeluaran order ojol ke buku kas keuangan
+    try {
+      await _syncOrderToLedger(db, effectiveOrderId, order);
+    } catch (e) {
+      // Jangan gagalkan penyimpanan order jika posting ledger bermasalah
+    }
+
     _triggerSync();
   }
 
@@ -213,7 +222,131 @@ class RecapService {
 
     await db.delete('daily_order', where: 'id = ?', whereArgs: [id]);
 
+    // Hapus juga transaksi ledger yang tertaut dengan order ini
+    try {
+      await db.delete(
+        'transactions',
+        where: 'note LIKE ?',
+        whereArgs: ['%[order:$id]%'],
+      );
+    } catch (_) {}
+
     _triggerSync();
+  }
+
+  Future<void> _syncOrderToLedger(
+    Database db,
+    String orderId,
+    DailyOrder order,
+  ) async {
+    // 1. Ambil tanggal dari daily_recap
+    final recapRows = await db.query(
+      'daily_recap',
+      columns: ['tanggal'],
+      where: 'id = ?',
+      whereArgs: [order.dailyRecapId],
+      limit: 1,
+    );
+    final String dateStr = recapRows.isNotEmpty
+        ? (recapRows.first['tanggal'] as String)
+        : DateTime.now().toIso8601String().split('T').first;
+
+    // 2. Cari akun dompet yang sesuai di tabel accounts
+    // Aturan mapping:
+    // - shopeefood -> dompet yang mengandung 'shopee'
+    // - grab_ovo -> dompet yang mengandung 'ovo'
+    // - bca -> dompet yang mengandung 'bca'
+    // - grab_kredit -> dompet yang mengandung 'grab kredit' / 'grab'
+    // - cash / grab_tunai -> dompet yang mengandung 'tunai' / 'cash'
+    final accounts = await db.query('accounts', where: 'is_active = 1');
+    String? matchedAccountId;
+
+    final targetWallet = order.walletType.toLowerCase();
+    for (final acc in accounts) {
+      final accName = (acc['name'] as String).toLowerCase();
+      final accId = acc['id'] as String;
+
+      if (targetWallet == 'shopeefood' &&
+          (accName.contains('shopee') || accName.contains('spay'))) {
+        matchedAccountId = accId;
+        break;
+      } else if (targetWallet == 'grab_ovo' && accName.contains('ovo')) {
+        matchedAccountId = accId;
+        break;
+      } else if (targetWallet == 'bca' && accName.contains('bca')) {
+        matchedAccountId = accId;
+        break;
+      } else if (targetWallet == 'grab_kredit' && accName.contains('grab kredit')) {
+        matchedAccountId = accId;
+        break;
+      } else if (targetWallet == 'grab_tunai' && accName.contains('grab tunai')) {
+        matchedAccountId = accId;
+        break;
+      } else if (targetWallet == 'cash' &&
+          (accName == 'tunai' || accName == 'cash' || accName.contains('kas tunai') || accName.contains('dompet tunai'))) {
+        matchedAccountId = accId;
+        break;
+      }
+    }
+
+    // Jika tidak ditemukan mapping spesifik, gunakan akun pertama yang aktif
+    if (matchedAccountId == null && accounts.isNotEmpty) {
+      matchedAccountId = accounts.first['id'] as String;
+    }
+
+    if (matchedAccountId == null) return; // Belum ada akun cermin sama sekali
+
+    // Hapus transaksi lama yang terkait dengan order ini jika sebelumnya sudah ada
+    await db.delete(
+      'transactions',
+      where: 'note LIKE ?',
+      whereArgs: ['%[order:$orderId]%'],
+    );
+
+    final nowStr = DateTime.now().toIso8601String();
+    final noteTag =
+        '[order:$orderId] ${order.keterangan ?? "Order Ojol #${order.urutan}"}';
+
+    // Jika ada pemasukan (income)
+    if (order.income > 0) {
+      final txId = const Uuid().v4();
+      await db.insert('transactions', {
+        'id': txId,
+        'tanggal': dateStr,
+        'kind': 'income',
+        'amount': order.income.round(),
+        'account_id': matchedAccountId,
+        'pool': 'utama',
+        'activity': 'ojol',
+        'category': 'Setoran ojol',
+        'status': 'cleared',
+        'note': noteTag,
+        'created_at': nowStr,
+        'updated_at': nowStr,
+        'is_synced': 0,
+      });
+    }
+
+    // Jika ada pengeluaran (expense)
+    if (order.expense > 0) {
+      final txId = const Uuid().v4();
+      final isBbm = order.isFuelExpense;
+      await db.insert('transactions', {
+        'id': txId,
+        'tanggal': dateStr,
+        'kind': 'expense',
+        'amount': order.expense.round(),
+        'account_id': matchedAccountId,
+        'pool': 'utama',
+        'activity': isBbm ? 'kendaraan' : 'ojol',
+        'category': isBbm ? 'BBM' : 'Operasional ojol',
+        'status': 'cleared',
+        'note': noteTag,
+        'created_at': nowStr,
+        'updated_at': nowStr,
+        'is_synced': 0,
+      });
+    }
   }
 
   // ---------- Petty Cash ----------
@@ -236,7 +369,9 @@ class RecapService {
   }
 
   Future<void> savePettyCash(
-      String dailyRecapId, List<PettyCashItem> items) async {
+    String dailyRecapId,
+    List<PettyCashItem> items,
+  ) async {
     final db = await LocalDb.instance.database;
 
     for (final item in items) {
@@ -275,18 +410,14 @@ class RecapService {
   }) async {
     final db = await LocalDb.instance.database;
 
-    await db.insert(
-      'daily_extra',
-      {
-        'daily_recap_id': dailyRecapId,
-        'tip': tip,
-        'insentif': insentif,
-        'tip_wallet_type': tipWalletType,
-        'insentif_wallet_type': insentifWalletType,
-        'is_synced': 0,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.insert('daily_extra', {
+      'daily_recap_id': dailyRecapId,
+      'tip': tip,
+      'insentif': insentif,
+      'tip_wallet_type': tipWalletType,
+      'insentif_wallet_type': insentifWalletType,
+      'is_synced': 0,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
 
     _triggerSync();
   }
@@ -322,7 +453,9 @@ class RecapService {
   // ---------- Periodic Queries for Reports & Exports ----------
 
   Future<List<DailyRecap>> getRecapsInPeriod(
-      DateTime start, DateTime end) async {
+    DateTime start,
+    DateTime end,
+  ) async {
     final startStr = start.toIso8601String().split('T').first;
     final endStr = end.toIso8601String().split('T').first;
     final db = await LocalDb.instance.database;
@@ -336,11 +469,14 @@ class RecapService {
   }
 
   Future<Map<String, double>> getPlatformIncomeDistributionInPeriod(
-      DateTime start, DateTime end) async {
+    DateTime start,
+    DateTime end,
+  ) async {
     final startStr = start.toIso8601String().split('T').first;
     final endStr = end.toIso8601String().split('T').first;
     final db = await LocalDb.instance.database;
-    final data = await db.rawQuery('''
+    final data = await db.rawQuery(
+      '''
       SELECT o.platform, SUM(o.income) as total_income
       FROM daily_order o
       INNER JOIN daily_recap r ON o.daily_recap_id = r.id
@@ -350,7 +486,9 @@ class RecapService {
         AND o.income > 0
       GROUP BY o.platform
       ORDER BY total_income DESC
-    ''', [startStr, endStr]);
+    ''',
+      [startStr, endStr],
+    );
 
     final result = <String, double>{};
     for (final row in data) {
@@ -362,21 +500,29 @@ class RecapService {
   }
 
   Future<List<Map<String, dynamic>>> getRawOrdersInPeriod(
-      DateTime start, DateTime end) async {
+    DateTime start,
+    DateTime end,
+  ) async {
     final startStr = start.toIso8601String().split('T').first;
     final endStr = end.toIso8601String().split('T').first;
     final db = await LocalDb.instance.database;
-    return await db.rawQuery('''
+    return await db.rawQuery(
+      '''
       SELECT o.*, r.tanggal as recap_tanggal
       FROM daily_order o
       INNER JOIN daily_recap r ON o.daily_recap_id = r.id
       WHERE r.tanggal BETWEEN ? AND ?
       ORDER BY r.tanggal DESC, o.urutan ASC
-    ''', [startStr, endStr]);
+    ''',
+      [startStr, endStr],
+    );
   }
 
   Future<List<SaldoMutation>> getWalletMutations(
-      String walletType, DateTime start, DateTime end) async {
+    String walletType,
+    DateTime start,
+    DateTime end,
+  ) async {
     final startStr = start.toIso8601String().split('T').first;
     final endStr = end.toIso8601String().split('T').first;
     final db = await LocalDb.instance.database;
@@ -389,13 +535,16 @@ class RecapService {
     );
     final recaps = recapsData.map((e) => DailyRecap.fromSummaryMap(e)).toList();
 
-    final ordersData = await db.rawQuery('''
+    final ordersData = await db.rawQuery(
+      '''
       SELECT o.*, r.tanggal as recap_tanggal
       FROM daily_order o
       INNER JOIN daily_recap r ON o.daily_recap_id = r.id
       WHERE r.tanggal BETWEEN ? AND ?
       ORDER BY r.tanggal ASC, o.urutan ASC
-    ''', [startStr, endStr]);
+    ''',
+      [startStr, endStr],
+    );
     final orders = ordersData.map((e) => DailyOrder.fromMap(e)).toList();
 
     final List<SaldoMutation> mutations = [];
@@ -440,31 +589,36 @@ class RecapService {
         }
 
         if (currentBalance != dayStartBalance) {
-          mutations.add(SaldoMutation(
-            tanggal: recap.tanggal,
-            keterangan: 'Penyesuaian Saldo Awal Hari',
-            debit: currentBalance > dayStartBalance
-                ? (currentBalance - dayStartBalance)
-                : 0,
-            kredit: dayStartBalance > currentBalance
-                ? (dayStartBalance - currentBalance)
-                : 0,
-            runningBalance: dayStartBalance,
-          ));
+          mutations.add(
+            SaldoMutation(
+              tanggal: recap.tanggal,
+              keterangan: 'Penyesuaian Saldo Awal Hari',
+              debit: currentBalance > dayStartBalance
+                  ? (currentBalance - dayStartBalance)
+                  : 0,
+              kredit: dayStartBalance > currentBalance
+                  ? (dayStartBalance - currentBalance)
+                  : 0,
+              runningBalance: dayStartBalance,
+            ),
+          );
           currentBalance = dayStartBalance;
         }
       } else {
-        mutations.add(SaldoMutation(
-          tanggal: recap.tanggal,
-          keterangan: 'Saldo Awal',
-          debit: 0,
-          kredit: 0,
-          runningBalance: currentBalance,
-        ));
+        mutations.add(
+          SaldoMutation(
+            tanggal: recap.tanggal,
+            keterangan: 'Saldo Awal',
+            debit: 0,
+            kredit: 0,
+            runningBalance: currentBalance,
+          ),
+        );
       }
 
-      final dayOrders =
-          orders.where((o) => o.dailyRecapId == recap.id).toList();
+      final dayOrders = orders
+          .where((o) => o.dailyRecapId == recap.id)
+          .toList();
 
       for (final o in dayOrders) {
         double credit = 0;
@@ -472,7 +626,8 @@ class RecapService {
 
         if (walletType == 'cash') {
           credit = o.custPay + (o.walletType == 'cash' ? o.income : 0);
-          debit = o.custChange +
+          debit =
+              o.custChange +
               (o.topupSource == 'cash' ? o.saldoTopUp : 0) +
               (o.walletType == 'cash' ? o.expense : 0);
         } else {
@@ -503,38 +658,44 @@ class RecapService {
             ket = 'Transaksi ${o.urutan}';
           }
 
-          mutations.add(SaldoMutation(
-            tanggal: recap.tanggal,
-            keterangan: ket,
-            debit: debit,
-            kredit: credit,
-            runningBalance: currentBalance,
-          ));
+          mutations.add(
+            SaldoMutation(
+              tanggal: recap.tanggal,
+              keterangan: ket,
+              debit: debit,
+              kredit: credit,
+              runningBalance: currentBalance,
+            ),
+          );
         }
       }
 
       // Add tip mutation if it matches the current wallet type
       if (recap.tip > 0 && recap.tipWalletType == walletType) {
         currentBalance += recap.tip;
-        mutations.add(SaldoMutation(
-          tanggal: recap.tanggal,
-          keterangan: 'Tip Harian',
-          debit: 0,
-          kredit: recap.tip,
-          runningBalance: currentBalance,
-        ));
+        mutations.add(
+          SaldoMutation(
+            tanggal: recap.tanggal,
+            keterangan: 'Tip Harian',
+            debit: 0,
+            kredit: recap.tip,
+            runningBalance: currentBalance,
+          ),
+        );
       }
 
       // Add insentif mutation if it matches the current wallet type
       if (recap.insentif > 0 && recap.insentifWalletType == walletType) {
         currentBalance += recap.insentif;
-        mutations.add(SaldoMutation(
-          tanggal: recap.tanggal,
-          keterangan: 'Insentif / Bonus Harian',
-          debit: 0,
-          kredit: recap.insentif,
-          runningBalance: currentBalance,
-        ));
+        mutations.add(
+          SaldoMutation(
+            tanggal: recap.tanggal,
+            keterangan: 'Insentif / Bonus Harian',
+            debit: 0,
+            kredit: recap.insentif,
+            runningBalance: currentBalance,
+          ),
+        );
       }
     }
 
@@ -593,11 +754,7 @@ class RecapService {
       final now = DateTime.now().toIso8601String();
       await txn.update(
         'transactions',
-        {
-          'deleted_at': now,
-          'updated_at': now,
-          'is_synced': 0,
-        },
+        {'deleted_at': now, 'updated_at': now, 'is_synced': 0},
         where: 'fuel_filling_id = ? AND deleted_at IS NULL',
         whereArgs: [id],
       );

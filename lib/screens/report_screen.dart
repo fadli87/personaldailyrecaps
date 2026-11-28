@@ -460,7 +460,6 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
       {'value': 'grab_tunai', 'label': 'Grab Tunai'},
       {'value': 'grab_kredit', 'label': 'Grab Kredit'},
       {'value': 'grab_ovo', 'label': 'Grab OVO'},
-      {'value': 'mandiri', 'label': 'Bank Mandiri'},
       {'value': 'bca', 'label': 'Bank BCA'},
     ];
 

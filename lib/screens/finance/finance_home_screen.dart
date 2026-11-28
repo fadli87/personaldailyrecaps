@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../providers/finance_providers.dart';
+import '../../services/sync_service.dart';
 import 'finance_summary_tab.dart';
 import 'finance_transactions_tab.dart';
 import 'finance_accounts_tab.dart';
@@ -26,6 +28,15 @@ class _FinanceHomeScreenState extends ConsumerState<FinanceHomeScreen>
       if (!_tabController.indexIsChanging) {
         setState(() {});
       }
+    });
+
+    // Auto-sync cermin rekening Personal Finance -> SF Daily saat masuk ke Keuangan
+    Future.microtask(() async {
+      try {
+        await SyncService.sync();
+        ref.invalidate(accountsProvider);
+        ref.invalidate(accountBalancesProvider);
+      } catch (_) {}
     });
   }
 

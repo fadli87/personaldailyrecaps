@@ -154,6 +154,18 @@ class LedgerService {
     return rows.map((r) => AccountBalanceInfo.fromMap(r)).toList();
   }
 
+  /// Mengambil saldo dompet tertentu (misalnya 'Tunai' atau 'Cash')
+  Future<int> getCashWalletBalance() async {
+    final balances = await getAccountBalances();
+    for (final b in balances) {
+      final name = b.name.toLowerCase();
+      if (name.contains('tunai') || name.contains('cash')) {
+        return b.balance;
+      }
+    }
+    return 0;
+  }
+
   Future<Map<String, int>> getPoolBalances() async {
     final db = await LocalDb.instance.database;
     final rows = await db.query('v_pool_balance');

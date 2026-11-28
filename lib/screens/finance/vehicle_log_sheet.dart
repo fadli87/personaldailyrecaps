@@ -107,24 +107,6 @@ class _VehicleLogSheetState extends ConsumerState<VehicleLogSheet> {
     return odo >= _previousOdo ? odo - _previousOdo : 0;
   }
 
-  double get _currentRecordedKm {
-    final k = double.tryParse(_kmKanvasingController.text) ?? 0;
-    final o = double.tryParse(_kmOjolController.text) ?? 0;
-    final p = double.tryParse(_kmPribadiController.text) ?? 0;
-    return k + o + p;
-  }
-
-  void _fillRemainingToPribadi() {
-    final diff = _currentDiff;
-    final k = double.tryParse(_kmKanvasingController.text) ?? 0;
-    final o = double.tryParse(_kmOjolController.text) ?? 0;
-    final remaining = (diff - k - o);
-    setState(() {
-      _kmPribadiController.text =
-          (remaining > 0 ? remaining : 0).toStringAsFixed(1);
-    });
-  }
-
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
 
@@ -165,10 +147,10 @@ class _VehicleLogSheetState extends ConsumerState<VehicleLogSheet> {
           ? widget.existingLog!.copyWith(
               tanggal: _tanggal,
               odoEnd: odoEnd,
-              kmKanvasing: double.tryParse(_kmKanvasingController.text) ?? 0,
-              kmOjol: double.tryParse(_kmOjolController.text) ?? 0,
-              kmPribadi: double.tryParse(_kmPribadiController.text) ?? 0,
-              jamOnlineOjol: double.tryParse(_jamOnlineOjolController.text),
+              kmKanvasing: 0,
+              kmOjol: 0,
+              kmPribadi: (odoEnd >= _previousOdo) ? (odoEnd - _previousOdo) : 0,
+              jamOnlineOjol: null,
               note: _noteController.text.trim().isEmpty
                   ? null
                   : _noteController.text.trim(),
@@ -177,10 +159,10 @@ class _VehicleLogSheetState extends ConsumerState<VehicleLogSheet> {
               vehicleId: widget.vehicle.id,
               tanggal: _tanggal,
               odoEnd: odoEnd,
-              kmKanvasing: double.tryParse(_kmKanvasingController.text) ?? 0,
-              kmOjol: double.tryParse(_kmOjolController.text) ?? 0,
-              kmPribadi: double.tryParse(_kmPribadiController.text) ?? 0,
-              jamOnlineOjol: double.tryParse(_jamOnlineOjolController.text),
+              kmKanvasing: 0,
+              kmOjol: 0,
+              kmPribadi: (odoEnd >= _previousOdo) ? (odoEnd - _previousOdo) : 0,
+              jamOnlineOjol: null,
               note: _noteController.text.trim().isEmpty
                   ? null
                   : _noteController.text.trim(),
@@ -220,8 +202,6 @@ class _VehicleLogSheetState extends ConsumerState<VehicleLogSheet> {
   @override
   Widget build(BuildContext context) {
     final diff = _currentDiff;
-    final recorded = _currentRecordedKm;
-    final hasDiscrepancy = (diff > 0 && (diff - recorded).abs() > 0.1);
 
     return Padding(
       padding: EdgeInsets.only(
@@ -341,148 +321,35 @@ class _VehicleLogSheetState extends ConsumerState<VehicleLogSheet> {
               ),
               const SizedBox(height: 12),
 
-              // Bantuan Selisih Jarak & Auto-Distribusi ke Pribadi
+              // Jarak Tempuh Hari Ini
               if (diff > 0) ...[
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: hasDiscrepancy
-                        ? Colors.amber.shade50
-                        : Colors.green.shade50,
+                    color: Colors.green.shade50,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: hasDiscrepancy
-                          ? Colors.amber.shade300
-                          : Colors.green.shade200,
-                    ),
+                    border: Border.all(color: Colors.green.shade200),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Jarak Tempuh Hari Ini: ${diff.toStringAsFixed(1)} km',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                              color: hasDiscrepancy
-                                  ? Colors.amber.shade900
-                                  : Colors.green.shade900,
-                            ),
-                          ),
-                          Text(
-                            'Tercatat: ${recorded.toStringAsFixed(1)} km',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: hasDiscrepancy
-                                  ? Colors.amber.shade800
-                                  : Colors.green.shade800,
-                            ),
-                          ),
-                        ],
+                      const Text(
+                        'Total Jarak Tempuh Hari Ini:',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                       ),
-                      if (hasDiscrepancy) ...[
-                        const SizedBox(height: 6),
-                        InkWell(
-                          onTap: _fillRemainingToPribadi,
-                          child: Row(
-                            children: [
-                              Icon(Icons.auto_fix_high,
-                                  size: 16, color: Colors.amber.shade900),
-                              const SizedBox(width: 4),
-                              Text(
-                                'Masukkan sisa ${(diff - (double.tryParse(_kmKanvasingController.text) ?? 0) - (double.tryParse(_kmOjolController.text) ?? 0)).toStringAsFixed(1)} km ke Pribadi',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.amber.shade900,
-                                  decoration: TextDecoration.underline,
-                                ),
-                              ),
-                            ],
-                          ),
+                      Text(
+                        '${diff.toStringAsFixed(1)} km',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                          color: Colors.green.shade900,
                         ),
-                      ],
+                      ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 16),
               ],
-
-              // Pembagian km aktivitas
-              const Text(
-                'Pembagian Km Aktivitas',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextFormField(
-                      controller: _kmKanvasingController,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: InputDecoration(
-                        labelText: 'Kanvasing',
-                        suffixText: 'km',
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextFormField(
-                      controller: _kmOjolController,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: InputDecoration(
-                        labelText: 'Ojol',
-                        suffixText: 'km',
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextFormField(
-                      controller: _kmPribadiController,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: InputDecoration(
-                        labelText: 'Pribadi',
-                        suffixText: 'km',
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-
-              // Jam Online Ojol
-              TextFormField(
-                controller: _jamOnlineOjolController,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                decoration: InputDecoration(
-                  labelText: 'Jam Online Ojol (Opsional)',
-                  hintText: 'Contoh: 4.5',
-                  suffixText: 'jam',
-                  helperText:
-                      'Untuk menghitung efisiensi pendapatan per jam ojol',
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-              const SizedBox(height: 16),
 
               // Catatan
               TextFormField(

@@ -100,13 +100,17 @@ class SyncService {
         final kind = pa['type'] as String; // cash, bank, ewallet
         final sortOrder = (pa['sort_order'] as num?)?.toInt() ?? 0;
         final isArchived = (pa['is_archived'] as bool?) ?? false;
+        final openingBalance = (pa['opening_balance'] as num?)?.toInt() ?? 0;
+
+        // Jangan cermin jika akun bernama atau terindikasi Mandiri (tidak dipakai)
+        if (name.toLowerCase().contains('mandiri')) continue;
 
         // Tulis ke public.accounts Supabase jika belum ada atau berubah
         final accountData = <String, dynamic>{
           'id': id,
           'name': name,
           'kind': kind,
-          'opening_balance': 0, // SELALU 0 untuk baris cermin
+          'opening_balance': openingBalance,
           'sort_order': sortOrder,
           'is_active': !isArchived,
           'updated_at': DateTime.now().toIso8601String(),
@@ -119,7 +123,7 @@ class SyncService {
           'id': id,
           'name': name,
           'kind': kind,
-          'opening_balance': 0,
+          'opening_balance': openingBalance,
           'sort_order': sortOrder,
           'is_active': !isArchived ? 1 : 0,
           'is_synced': 1,

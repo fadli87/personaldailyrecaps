@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../services/ledger_service.dart';
 import '../services/recap_service.dart';
 import '../models/daily_recap.dart';
 import '../models/daily_order.dart';
@@ -263,7 +264,16 @@ class RecapDetailNotifier extends Notifier<RecapDetailState> {
           isLoading: false,
         );
       } else {
+        // Ambil saldo awal dompet Tunai secara otomatis dari ledger
+        double autoCashAwal = 0;
+        try {
+          final ledgerService = LedgerService();
+          final bal = await ledgerService.getCashWalletBalance();
+          if (bal > 0) autoCashAwal = bal.toDouble();
+        } catch (_) {}
+
         state = state.copyWith(
+          cashAwal: autoCashAwal,
           pettyCash: pettyCashDenoms
               .map((d) => PettyCashItem(denom: d, qty: 0))
               .toList(),

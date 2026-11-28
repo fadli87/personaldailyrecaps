@@ -176,7 +176,7 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
               toAccountId: _kind == 'transfer' ? _toAccountId : null,
               pool: _pool,
               toPool: _kind == 'transfer' ? _toPool : null,
-              activity: _kind == 'transfer' ? 'pribadi' : _activity,
+              activity: _kind == 'transfer' ? 'kendaraan' : _activity,
               category: _categoryController.text.trim().isEmpty
                   ? null
                   : _categoryController.text.trim(),
@@ -196,7 +196,7 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
               toAccountId: _kind == 'transfer' ? _toAccountId : null,
               pool: _pool,
               toPool: _kind == 'transfer' ? _toPool : null,
-              activity: _kind == 'transfer' ? 'pribadi' : _activity,
+              activity: _kind == 'transfer' ? 'kendaraan' : _activity,
               category: _categoryController.text.trim().isEmpty
                   ? null
                   : _categoryController.text.trim(),
@@ -547,17 +547,13 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                               borderRadius: BorderRadius.circular(12)),
                         ),
                         items: const [
-                          DropdownMenuItem(
-                              value: 'kanvasing', child: Text('Kanvasing')),
                           DropdownMenuItem(value: 'ojol', child: Text('Ojol')),
                           DropdownMenuItem(
-                              value: 'pribadi', child: Text('Pribadi')),
-                          DropdownMenuItem(
                               value: 'kendaraan',
-                              child: Text('Kendaraan (Bersama)')),
+                              child: Text('Kendaraan (Operasional)')),
                         ],
                         onChanged: (val) =>
-                            setState(() => _activity = val ?? 'kanvasing'),
+                            setState(() => _activity = val ?? 'ojol'),
                       ),
                     ),
                     const SizedBox(width: 12),

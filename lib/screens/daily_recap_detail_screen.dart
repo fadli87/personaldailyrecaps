@@ -1843,7 +1843,6 @@ class _DailyRecapDetailScreenState
         DropdownMenuItem(value: 'grab_kredit', child: Text('Grab Kredit')),
         DropdownMenuItem(value: 'grab_tunai', child: Text('Grab Tunai')),
         DropdownMenuItem(value: 'grab_ovo', child: Text('Grab OVO')),
-        DropdownMenuItem(value: 'mandiri', child: Text('Mandiri')),
         DropdownMenuItem(value: 'bca', child: Text('BCA')),
       ],
       onChanged: isClosed ? null : onChanged,

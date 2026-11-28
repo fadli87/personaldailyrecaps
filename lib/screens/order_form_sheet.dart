@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/daily_order.dart';
+import '../services/local_db.dart';
 
 class OrderFormSheet extends StatefulWidget {
   final String dailyRecapId;
@@ -50,9 +51,6 @@ class _OrderFormSheetState extends State<OrderFormSheet> {
       if (e.walletType.startsWith('grab_') ||
           (e.platform?.toLowerCase().contains('grab') ?? false)) {
         _platformSelected = 'Grab';
-      } else if (e.walletType == 'mandiri' ||
-          (e.platform?.toLowerCase().contains('mandiri') ?? false)) {
-        _platformSelected = 'Mandiri';
       } else if (e.walletType == 'bca' ||
           (e.platform?.toLowerCase().contains('bca') ?? false)) {
         _platformSelected = 'BCA';
@@ -115,7 +113,7 @@ class _OrderFormSheetState extends State<OrderFormSheet> {
 
   double _n(TextEditingController c) => double.tryParse(c.text) ?? 0;
 
-  void _submit() {
+  Future<void> _submit() async {
     if (widget.isClosed) return;
     String? keterangan;
     double income = 0;
@@ -201,6 +199,48 @@ class _OrderFormSheetState extends State<OrderFormSheet> {
       }
     }
 
+    // Validasi keberadaan dompet di buku kas (accounts) sebelum simpan
+    final db = await LocalDb.instance.database;
+    final accounts = await db.query('accounts', where: 'is_active = 1');
+    bool hasMatchingWallet = false;
+    final targetWallet = _walletTypeSelected.toLowerCase();
+
+    for (final acc in accounts) {
+      final accName = (acc['name'] as String).toLowerCase();
+      if (targetWallet == 'shopeefood' && (accName.contains('shopee') || accName.contains('spay'))) {
+        hasMatchingWallet = true;
+        break;
+      } else if (targetWallet == 'grab_ovo' && accName.contains('ovo')) {
+        hasMatchingWallet = true;
+        break;
+      } else if (targetWallet == 'bca' && accName.contains('bca')) {
+        hasMatchingWallet = true;
+        break;
+      } else if (targetWallet == 'grab_kredit' && accName.contains('grab kredit')) {
+        hasMatchingWallet = true;
+        break;
+      } else if (targetWallet == 'grab_tunai' && accName.contains('grab tunai')) {
+        hasMatchingWallet = true;
+        break;
+      } else if (targetWallet == 'cash' && (accName == 'tunai' || accName == 'cash' || accName.contains('kas tunai') || accName.contains('dompet tunai'))) {
+        hasMatchingWallet = true;
+        break;
+      }
+    }
+
+    if (!hasMatchingWallet && accounts.isNotEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Dompet untuk "$_walletTypeSelected" belum terdaftar di Personal Finance! Tambahkan dompet tersebut di Personal Finance terlebih dahulu.',
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
     final order = DailyOrder(
       id: widget.existing?.id,
       dailyRecapId: widget.dailyRecapId,
@@ -284,17 +324,6 @@ class _OrderFormSheetState extends State<OrderFormSheet> {
                   ),
                 ),
                 DropdownMenuItem(
-                  value: 'Mandiri',
-                  child: Row(
-                    children: [
-                      Icon(Icons.account_balance_wallet_outlined,
-                          color: Colors.blue, size: 20),
-                      SizedBox(width: 8),
-                      Text('Bank Mandiri'),
-                    ],
-                  ),
-                ),
-                DropdownMenuItem(
                   value: 'BCA',
                   child: Row(
                     children: [
@@ -326,8 +355,6 @@ class _OrderFormSheetState extends State<OrderFormSheet> {
                             _walletTypeSelected = 'shopeefood';
                           } else if (_platformSelected == 'Grab') {
                             _walletTypeSelected = 'grab_kredit';
-                          } else if (_platformSelected == 'Mandiri') {
-                            _walletTypeSelected = 'mandiri';
                           } else if (_platformSelected == 'BCA') {
                             _walletTypeSelected = 'bca';
                           } else if (_platformSelected == 'Cash') {
@@ -471,17 +498,6 @@ class _OrderFormSheetState extends State<OrderFormSheet> {
                             color: Colors.green, size: 20),
                         SizedBox(width: 8),
                         Text('Uang Tunai / Alfamart / Indomaret'),
-                      ],
-                    ),
-                  ),
-                  DropdownMenuItem(
-                    value: 'mandiri',
-                    child: Row(
-                      children: [
-                        Icon(Icons.account_balance_wallet_outlined,
-                            color: Colors.blue, size: 20),
-                        SizedBox(width: 8),
-                        Text('Bank Mandiri (M-Banking/Transfer)'),
                       ],
                     ),
                   ),
