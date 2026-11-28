@@ -70,9 +70,72 @@ class SyncService {
       await guard('pull $t', () => _pullTable(t));
     }
 
+    // 4. Cermin dompet bersama dari Personal Finance (PF -> SF Daily)
+    // Sesuai aturan: SF Daily membaca pf_accounts (cash/bank/ewallet),
+    // lalu upsert ke accounts dengan opening_balance = 0.
+    await guard('mirror pf_accounts', _mirrorPfAccounts);
+
     if (errors.isNotEmpty) {
       throw StateError(
           'Sinkronisasi sebagian gagal (${errors.length}): ${errors.first}');
+    }
+  }
+
+  static Future<void> _mirrorPfAccounts() async {
+    final client = _client;
+    if (client == null) return;
+    final db = await LocalDb.instance.database;
+    if (!await _tableExists(db, 'accounts')) return;
+
+    try {
+      final pfAccounts = await client
+          .from('pf_accounts')
+          .select()
+          .inFilter('type', ['cash', 'bank', 'ewallet'])
+          .isFilter('deleted_at', null);
+
+      for (final pa in pfAccounts as List<dynamic>) {
+        final id = pa['id'] as String;
+        final name = pa['name'] as String;
+        final kind = pa['type'] as String; // cash, bank, ewallet
+        final sortOrder = (pa['sort_order'] as num?)?.toInt() ?? 0;
+        final isArchived = (pa['is_archived'] as bool?) ?? false;
+
+        // Tulis ke public.accounts Supabase jika belum ada atau berubah
+        final accountData = <String, dynamic>{
+          'id': id,
+          'name': name,
+          'kind': kind,
+          'opening_balance': 0, // SELALU 0 untuk baris cermin
+          'sort_order': sortOrder,
+          'is_active': !isArchived,
+          'updated_at': DateTime.now().toIso8601String(),
+        };
+
+        await client.from('accounts').upsert(accountData);
+
+        // Update juga ke SQLite lokal accounts
+        final localData = <String, dynamic>{
+          'id': id,
+          'name': name,
+          'kind': kind,
+          'opening_balance': 0,
+          'sort_order': sortOrder,
+          'is_active': !isArchived ? 1 : 0,
+          'is_synced': 1,
+          'created_at': (pa['created_at'] as String?) ?? DateTime.now().toIso8601String(),
+          'updated_at': DateTime.now().toIso8601String(),
+        };
+
+        final existing = await db.query('accounts', where: 'id = ?', whereArgs: [id]);
+        if (existing.isEmpty) {
+          await db.insert('accounts', localData);
+        } else {
+          await db.update('accounts', localData, where: 'id = ?', whereArgs: [id]);
+        }
+      }
+    } catch (e) {
+      debugPrint('Gagal mirror pf_accounts ke accounts: $e');
     }
   }
 
