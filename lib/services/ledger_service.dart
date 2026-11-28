@@ -1,4 +1,5 @@
 import 'package:sqflite/sqflite.dart';
+
 import '../logic/ledger_math.dart';
 import '../models/account.dart';
 import '../models/fuel_filling.dart';
@@ -41,10 +42,7 @@ class ServiceItemEvaluation {
   final ServiceItem item;
   final ServiceDue due;
 
-  const ServiceItemEvaluation({
-    required this.item,
-    required this.due,
-  });
+  const ServiceItemEvaluation({required this.item, required this.due});
 
   bool get isUrgent =>
       due.status == ServiceStatus.overdue || due.status == ServiceStatus.soon;
@@ -86,8 +84,11 @@ class LedgerService {
 
   Future<void> saveAccount(Account account) async {
     final db = await LocalDb.instance.database;
-    final existing =
-        await db.query('accounts', where: 'id = ?', whereArgs: [account.id]);
+    final existing = await db.query(
+      'accounts',
+      where: 'id = ?',
+      whereArgs: [account.id],
+    );
     final now = DateTime.now();
     final data = account.toMap()
       ..['updated_at'] = now.toIso8601String()
@@ -96,8 +97,12 @@ class LedgerService {
     if (existing.isEmpty) {
       await db.insert('accounts', data);
     } else {
-      await db
-          .update('accounts', data, where: 'id = ?', whereArgs: [account.id]);
+      await db.update(
+        'accounts',
+        data,
+        where: 'id = ?',
+        whereArgs: [account.id],
+      );
     }
     Future.microtask(() => SyncService.sync());
   }
@@ -107,11 +112,7 @@ class LedgerService {
     final now = DateTime.now().toIso8601String();
     await db.update(
       'accounts',
-      {
-        'is_active': isActive ? 1 : 0,
-        'updated_at': now,
-        'is_synced': 0,
-      },
+      {'is_active': isActive ? 1 : 0, 'updated_at': now, 'is_synced': 0},
       where: 'id = ?',
       whereArgs: [id],
     );
@@ -120,28 +121,28 @@ class LedgerService {
 
   Future<void> deleteAccount(String id) async {
     final db = await LocalDb.instance.database;
-    final txCount = Sqflite.firstIntValue(await db.rawQuery(
-          '''
+    final txCount =
+        Sqflite.firstIntValue(
+          await db.rawQuery(
+            '''
       SELECT COUNT(*) FROM transactions 
       WHERE (account_id = ? OR to_account_id = ?) AND deleted_at IS NULL
       ''',
-          [id, id],
-        )) ??
+            [id, id],
+          ),
+        ) ??
         0;
 
     if (txCount > 0) {
       throw StateError(
-          'Rekening yang memiliki riwayat transaksi tidak dapat dihapus. Silakan arsipkan rekening.');
+        'Rekening yang memiliki riwayat transaksi tidak dapat dihapus. Silakan arsipkan rekening.',
+      );
     }
 
     final now = DateTime.now().toIso8601String();
     await db.update(
       'accounts',
-      {
-        'deleted_at': now,
-        'updated_at': now,
-        'is_synced': 0,
-      },
+      {'deleted_at': now, 'updated_at': now, 'is_synced': 0},
       where: 'id = ?',
       whereArgs: [id],
     );
@@ -193,7 +194,8 @@ class LedgerService {
         grabTunai = bal;
       } else if (name.contains('grab kredit')) {
         grabKredit = bal;
-      } else if (name.contains('grab ovo') || (name.contains('ovo') && !name.contains('kredit'))) {
+      } else if (name.contains('grab ovo') ||
+          (name.contains('ovo') && !name.contains('kredit'))) {
         grabOvo = bal;
       } else if (name.contains('shopeefood') || name.contains('shopee')) {
         shopee = bal;
@@ -203,7 +205,8 @@ class LedgerService {
         mandiri = bal;
       } else if (kind == 'cash' ||
           name.contains('tunai (cash)') ||
-          ((name.contains('tunai') || name.contains('cash')) && !name.contains('grab'))) {
+          ((name.contains('tunai') || name.contains('cash')) &&
+              !name.contains('grab'))) {
         cash = bal;
       }
     }
@@ -241,7 +244,8 @@ class LedgerService {
     }
     if (!['income', 'expense', 'transfer'].contains(tx.kind)) {
       throw ArgumentError(
-          'Jenis transaksi tidak valid (harus income, expense, atau transfer)');
+        'Jenis transaksi tidak valid (harus income, expense, atau transfer)',
+      );
     }
     if (!['utama', 'tambahan'].contains(tx.pool)) {
       throw ArgumentError('Kas tidak valid (harus utama atau tambahan)');
@@ -256,19 +260,22 @@ class LedgerService {
     if (tx.kind == 'transfer') {
       if (tx.toAccountId == null || tx.toPool == null) {
         throw ArgumentError(
-            'Transfer wajib memiliki rekening tujuan dan kas tujuan');
+          'Transfer wajib memiliki rekening tujuan dan kas tujuan',
+        );
       }
       if (tx.status != 'cleared') {
         throw ArgumentError('Transaksi transfer harus berstatus cleared');
       }
       if (tx.toAccountId == tx.accountId && tx.toPool == tx.pool) {
         throw ArgumentError(
-            'Rekening dan kas tujuan tidak boleh sama persis dengan sumber');
+          'Rekening dan kas tujuan tidak boleh sama persis dengan sumber',
+        );
       }
     } else {
       if (tx.toAccountId != null || tx.toPool != null) {
         throw ArgumentError(
-            'Transaksi non-transfer tidak boleh memiliki rekening atau kas tujuan');
+          'Transaksi non-transfer tidak boleh memiliki rekening atau kas tujuan',
+        );
       }
     }
   }
@@ -297,11 +304,7 @@ class LedgerService {
     final now = DateTime.now().toIso8601String();
     await db.update(
       'transactions',
-      {
-        'deleted_at': now,
-        'updated_at': now,
-        'is_synced': 0,
-      },
+      {'deleted_at': now, 'updated_at': now, 'is_synced': 0},
       where: 'id = ?',
       whereArgs: [id],
     );
@@ -313,11 +316,7 @@ class LedgerService {
     final now = DateTime.now().toIso8601String();
     await db.update(
       'transactions',
-      {
-        'status': 'cleared',
-        'updated_at': now,
-        'is_synced': 0,
-      },
+      {'status': 'cleared', 'updated_at': now, 'is_synced': 0},
       where: 'id = ?',
       whereArgs: [id],
     );
@@ -458,8 +457,11 @@ class LedgerService {
 
   Future<void> saveVehicle(Vehicle vehicle) async {
     final db = await LocalDb.instance.database;
-    final existing =
-        await db.query('vehicles', where: 'id = ?', whereArgs: [vehicle.id]);
+    final existing = await db.query(
+      'vehicles',
+      where: 'id = ?',
+      whereArgs: [vehicle.id],
+    );
     final now = DateTime.now().toIso8601String();
     final data = vehicle.toMap()
       ..['updated_at'] = now
@@ -468,8 +470,12 @@ class LedgerService {
     if (existing.isEmpty) {
       await db.insert('vehicles', data);
     } else {
-      await db
-          .update('vehicles', data, where: 'id = ?', whereArgs: [vehicle.id]);
+      await db.update(
+        'vehicles',
+        data,
+        where: 'id = ?',
+        whereArgs: [vehicle.id],
+      );
     }
     Future.microtask(() => SyncService.sync());
   }
@@ -522,20 +528,26 @@ class LedgerService {
     return vehicle?.odoInitial ?? 0.0;
   }
 
-  Future<List<VehicleLog>> getVehicleLogsMonth(DateTime month,
-      {String? vehicleId}) async {
+  Future<List<VehicleLog>> getVehicleLogsMonth(
+    DateTime month, {
+    String? vehicleId,
+  }) async {
     final db = await LocalDb.instance.database;
-    final startStr =
-        DateTime(month.year, month.month, 1).toIso8601String().split('T').first;
-    final endStr = DateTime(month.year, month.month + 1, 0)
-        .toIso8601String()
-        .split('T')
-        .first;
+    final startStr = DateTime(
+      month.year,
+      month.month,
+      1,
+    ).toIso8601String().split('T').first;
+    final endStr = DateTime(
+      month.year,
+      month.month + 1,
+      0,
+    ).toIso8601String().split('T').first;
 
     final where = <String>[
       'deleted_at IS NULL',
       'tanggal >= ?',
-      'tanggal <= ?'
+      'tanggal <= ?',
     ];
     final args = <dynamic>[startStr, endStr];
     if (vehicleId != null) {
@@ -565,8 +577,11 @@ class LedgerService {
 
   Future<void> saveServiceItem(ServiceItem item) async {
     final db = await LocalDb.instance.database;
-    final existing =
-        await db.query('service_items', where: 'id = ?', whereArgs: [item.id]);
+    final existing = await db.query(
+      'service_items',
+      where: 'id = ?',
+      whereArgs: [item.id],
+    );
     final now = DateTime.now().toIso8601String();
     final data = item.toMap()
       ..['updated_at'] = now
@@ -575,14 +590,19 @@ class LedgerService {
     if (existing.isEmpty) {
       await db.insert('service_items', data);
     } else {
-      await db
-          .update('service_items', data, where: 'id = ?', whereArgs: [item.id]);
+      await db.update(
+        'service_items',
+        data,
+        where: 'id = ?',
+        whereArgs: [item.id],
+      );
     }
     Future.microtask(() => SyncService.sync());
   }
 
-  Future<List<ServiceItemEvaluation>> serviceDueList(
-      [String? vehicleId]) async {
+  Future<List<ServiceItemEvaluation>> serviceDueList([
+    String? vehicleId,
+  ]) async {
     final List<Vehicle> vehicles;
     if (vehicleId != null) {
       final all = await getVehicles();
@@ -624,7 +644,8 @@ class LedgerService {
     }
 
     result.sort(
-        (a, b) => priority(a.due.status).compareTo(priority(b.due.status)));
+      (a, b) => priority(a.due.status).compareTo(priority(b.due.status)),
+    );
     return result;
   }
 
@@ -772,11 +793,7 @@ class LedgerService {
           for (final r in existingTxRows) {
             await txn.update(
               'transactions',
-              {
-                'deleted_at': now,
-                'updated_at': now,
-                'is_synced': 0,
-              },
+              {'deleted_at': now, 'updated_at': now, 'is_synced': 0},
               where: 'id = ?',
               whereArgs: [r['id']],
             );
@@ -784,7 +801,9 @@ class LedgerService {
         }
       } else {
         await txn.insert(
-            'fuel_fillings', filling.toInsertMap()..['is_synced'] = 0);
+          'fuel_fillings',
+          filling.toInsertMap()..['is_synced'] = 0,
+        );
 
         if (recordInFinance && accountId != null && filling.totalBiaya > 0) {
           final tx = LedgerTransaction.create(
@@ -815,17 +834,16 @@ class LedgerService {
         'table_name': 'fuel_fillings',
         'record_id': fillingId,
       });
-      await txn
-          .delete('fuel_fillings', where: 'id = ?', whereArgs: [fillingId]);
+      await txn.delete(
+        'fuel_fillings',
+        where: 'id = ?',
+        whereArgs: [fillingId],
+      );
 
       final now = DateTime.now().toIso8601String();
       await txn.update(
         'transactions',
-        {
-          'deleted_at': now,
-          'updated_at': now,
-          'is_synced': 0,
-        },
+        {'deleted_at': now, 'updated_at': now, 'is_synced': 0},
         where: 'fuel_filling_id = ? AND deleted_at IS NULL',
         whereArgs: [fillingId],
       );
@@ -835,7 +853,8 @@ class LedgerService {
   }
 
   Future<LedgerTransaction?> getLinkedFuelTransaction(
-      String fuelFillingId) async {
+    String fuelFillingId,
+  ) async {
     final db = await LocalDb.instance.database;
     final rows = await db.query(
       'transactions',
@@ -868,8 +887,9 @@ class LedgerService {
     double? kmPerLiter;
 
     // Cari pengisian dengan odometer non-null yang berurutan
-    final withOdo =
-        fillings.where((f) => f.odometer != null && f.odometer! > 0).toList();
+    final withOdo = fillings
+        .where((f) => f.odometer != null && f.odometer! > 0)
+        .toList();
     if (withOdo.length >= 2) {
       final f1 = withOdo[0]; // lebih baru
       final f2 = withOdo[1]; // sebelumnya

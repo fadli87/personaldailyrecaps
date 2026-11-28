@@ -279,7 +279,7 @@ class RecapDetailNotifier extends Notifier<RecapDetailState> {
             }
 
             if (needsUpdate) {
-              await _service.updateRecap(
+              await _service.updateRecapHeader(
                 id: todayRecap.id,
                 cashAwal: cashVal,
                 saldoAwalApp: shopeeVal,
