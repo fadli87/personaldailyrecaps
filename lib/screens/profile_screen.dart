@@ -660,6 +660,85 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        final confirm = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Kirim Ulang Data ke Cloud'),
+                            content: const Text(
+                              'Fitur ini akan menandai semua data lokal di perangkat ini (rekap harian, transaksi, rekening, motor, order) agar diunggah ulang ke Supabase Cloud.\n\nGunakan fitur ini jika data di cloud kosong atau belum sinkron.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: const Text('Batal'),
+                              ),
+                              ElevatedButton(
+                                onPressed: () => Navigator.pop(ctx, true),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF2E7D32),
+                                  foregroundColor: Colors.white,
+                                ),
+                                child: const Text('Kirim Ulang Sekarang'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (confirm == true) {
+                          final nowStr =
+                              DateFormat('HH:mm:ss').format(DateTime.now());
+                          ref.read(syncLogsProvider.notifier).addLog(
+                              '$nowStr: Menandai seluruh data lokal untuk dikirim ulang...');
+                          try {
+                            await SyncService.markAllForReupload();
+                            await SyncService.sync();
+                            final successStr =
+                                DateFormat('HH:mm:ss').format(DateTime.now());
+                            ref.read(syncLogsProvider.notifier).addLog(
+                                '$successStr: Seluruh data lokal berhasil dikirim ulang ke Supabase.');
+                            ref.invalidate(recapsProvider);
+                            ref.invalidate(platformDistributionProvider);
+                            messenger.showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                    'Seluruh data lokal berhasil dikirim ulang ke Cloud'),
+                                backgroundColor: Color(0xFF2E7D32),
+                              ),
+                            );
+                          } catch (e) {
+                            final failStr =
+                                DateFormat('HH:mm:ss').format(DateTime.now());
+                            ref.read(syncLogsProvider.notifier).addLog(
+                                '$failStr: Gagal kirim ulang: $e');
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text('Gagal kirim ulang data: $e'),
+                                backgroundColor: Colors.redAccent,
+                              ),
+                            );
+                          }
+                        }
+                      },
+                      icon: const Icon(Icons.cloud_upload_outlined,
+                          color: Color(0xFF2E7D32)),
+                      label: const Text('KIRIM ULANG SEMUA DATA KE CLOUD',
+                          style: TextStyle(
+                              color: Color(0xFF2E7D32),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12)),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Color(0xFF2E7D32)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 12),
                   const Text(
                     'Riwayat Log Sinkronisasi:',

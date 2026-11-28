@@ -59,6 +59,23 @@ class SyncService {
       }
     }
 
+    // 0. AUTO-DETECT: Jika server cloud kosong untuk daily_recap tapi lokal ada data,
+    // tandai seluruh data lokal untuk diunggah ulang (re-push)
+    try {
+      final remoteCount = await client.from('daily_recap').select('id').limit(1);
+      if ((remoteCount as List).isEmpty) {
+        final db = await LocalDb.instance.database;
+        if (await _tableExists(db, 'daily_recap')) {
+          final localCount = Sqflite.firstIntValue(
+              await db.rawQuery('SELECT COUNT(*) FROM daily_recap'));
+          if ((localCount ?? 0) > 0) {
+            debugPrint('Cloud kosong tapi lokal ada data. Menjadwalkan unggah ulang semua data...');
+            await markAllForReupload();
+          }
+        }
+      }
+    } catch (_) {}
+
     // 1. Penghapusan dulu agar data yang dihapus tidak dibuat ulang.
     await guard('hapus', _syncDeletions);
     // 2. Push perubahan lokal.
@@ -181,6 +198,16 @@ class SyncService {
     final cols = info.map((r) => r['name'] as String).toSet();
     _colCache[table] = cols;
     return cols;
+  }
+
+  /// Menandai seluruh data lokal agar diunggah ulang ke Supabase (re-push all)
+  static Future<void> markAllForReupload() async {
+    final db = await LocalDb.instance.database;
+    for (final t in _order) {
+      if (await _tableExists(db, t)) {
+        await db.update(t, {'is_synced': 0});
+      }
+    }
   }
 
   static Future<void> _pushTable(String table) async {
