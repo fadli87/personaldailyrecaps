@@ -233,17 +233,77 @@ class RecapDetailNotifier extends Notifier<RecapDetailState> {
       if (todayRecap != null) {
         final orders = await _service.getOrders(todayRecap.id);
         final petty = await _service.getPettyCash(todayRecap.id);
+
+        double cashVal = todayRecap.cashAwal;
+        double shopeeVal = todayRecap.saldoAwalApp;
+        double grabKreditVal = todayRecap.saldoAwalGrabKredit;
+        double grabTunaiVal = todayRecap.saldoAwalGrabTunai;
+        double grabOvoVal = todayRecap.saldoAwalGrabOvo;
+        double mandiriVal = todayRecap.saldoAwalMandiri;
+        double bcaVal = todayRecap.saldoAwalBca;
+
+        // Auto-healing jika rekap hari ini masih aktif dan terindikasi bug tertukar Grab Tunai / 0
+        if (todayRecap.status != 'closed') {
+          try {
+            final ledgerService = LedgerService();
+            final initBals = await ledgerService.getRecapInitialBalances();
+            final liveGrabTunai = initBals['grabTunai'] ?? 0;
+            final liveCash = initBals['cash'] ?? 0;
+
+            bool needsUpdate = false;
+            // Jika cashAwal sama dengan saldo Grab Tunai padahal saldoAwalGrabTunai = 0 (bug tertukar)
+            if (grabTunaiVal == 0 && liveGrabTunai > 0 && (cashVal == liveGrabTunai || cashVal == 0)) {
+              cashVal = liveCash;
+              grabTunaiVal = liveGrabTunai;
+              needsUpdate = true;
+            }
+            if (shopeeVal == 0 && (initBals['shopee'] ?? 0) > 0) {
+              shopeeVal = initBals['shopee']!;
+              needsUpdate = true;
+            }
+            if (grabKreditVal == 0 && (initBals['grabKredit'] ?? 0) > 0) {
+              grabKreditVal = initBals['grabKredit']!;
+              needsUpdate = true;
+            }
+            if (grabOvoVal == 0 && (initBals['grabOvo'] ?? 0) > 0) {
+              grabOvoVal = initBals['grabOvo']!;
+              needsUpdate = true;
+            }
+            if (bcaVal == 0 && (initBals['bca'] ?? 0) > 0) {
+              bcaVal = initBals['bca']!;
+              needsUpdate = true;
+            }
+            if (mandiriVal == 0 && (initBals['mandiri'] ?? 0) > 0) {
+              mandiriVal = initBals['mandiri']!;
+              needsUpdate = true;
+            }
+
+            if (needsUpdate) {
+              await _service.updateRecap(
+                id: todayRecap.id,
+                cashAwal: cashVal,
+                saldoAwalApp: shopeeVal,
+                saldoAwalGrabKredit: grabKreditVal,
+                saldoAwalGrabTunai: grabTunaiVal,
+                saldoAwalGrabOvo: grabOvoVal,
+                saldoAwalMandiri: mandiriVal,
+                saldoAwalBca: bcaVal,
+              );
+            }
+          } catch (_) {}
+        }
+
         state = state.copyWith(
           recapId: todayRecap.id,
           summary: todayRecap,
           tanggal: todayRecap.tanggal,
-          cashAwal: todayRecap.cashAwal,
-          saldoAwalApp: todayRecap.saldoAwalApp,
-          saldoAwalGrabKredit: todayRecap.saldoAwalGrabKredit,
-          saldoAwalGrabTunai: todayRecap.saldoAwalGrabTunai,
-          saldoAwalGrabOvo: todayRecap.saldoAwalGrabOvo,
-          saldoAwalMandiri: todayRecap.saldoAwalMandiri,
-          saldoAwalBca: todayRecap.saldoAwalBca,
+          cashAwal: cashVal,
+          saldoAwalApp: shopeeVal,
+          saldoAwalGrabKredit: grabKreditVal,
+          saldoAwalGrabTunai: grabTunaiVal,
+          saldoAwalGrabOvo: grabOvoVal,
+          saldoAwalMandiri: mandiriVal,
+          saldoAwalBca: bcaVal,
           odoStart: todayRecap.odoStart,
           odoEnd: todayRecap.odoEnd,
           fuelPricePerLiter: todayRecap.fuelPricePerLiter,
@@ -264,16 +324,34 @@ class RecapDetailNotifier extends Notifier<RecapDetailState> {
           isLoading: false,
         );
       } else {
-        // Ambil saldo awal dompet Tunai secara otomatis dari ledger
+        // Ambil saldo awal SELURUH dompet secara otomatis dari ledger
         double autoCashAwal = 0;
+        double autoShopee = 0;
+        double autoGrabKredit = 0;
+        double autoGrabTunai = 0;
+        double autoGrabOvo = 0;
+        double autoMandiri = 0;
+        double autoBca = 0;
         try {
           final ledgerService = LedgerService();
-          final bal = await ledgerService.getCashWalletBalance();
-          if (bal > 0) autoCashAwal = bal.toDouble();
+          final initBals = await ledgerService.getRecapInitialBalances();
+          autoCashAwal = initBals['cash'] ?? 0;
+          autoShopee = initBals['shopee'] ?? 0;
+          autoGrabKredit = initBals['grabKredit'] ?? 0;
+          autoGrabTunai = initBals['grabTunai'] ?? 0;
+          autoGrabOvo = initBals['grabOvo'] ?? 0;
+          autoMandiri = initBals['mandiri'] ?? 0;
+          autoBca = initBals['bca'] ?? 0;
         } catch (_) {}
 
         state = state.copyWith(
           cashAwal: autoCashAwal,
+          saldoAwalApp: autoShopee,
+          saldoAwalGrabKredit: autoGrabKredit,
+          saldoAwalGrabTunai: autoGrabTunai,
+          saldoAwalGrabOvo: autoGrabOvo,
+          saldoAwalMandiri: autoMandiri,
+          saldoAwalBca: autoBca,
           pettyCash: pettyCashDenoms
               .map((d) => PettyCashItem(denom: d, qty: 0))
               .toList(),

@@ -72,6 +72,42 @@ class _DailyRecapDetailScreenState
     super.dispose();
   }
 
+  Future<void> _fetchAndApplyLiveBalances() async {
+    try {
+      final ledger = LedgerService();
+      final initBals = await ledger.getRecapInitialBalances();
+      setState(() {
+        _cashAwalCtrl.text = (initBals['cash'] ?? 0).toStringAsFixed(0);
+        _saldoAwalAppCtrl.text = (initBals['shopee'] ?? 0).toStringAsFixed(0);
+        _saldoAwalGrabKreditCtrl.text =
+            (initBals['grabKredit'] ?? 0).toStringAsFixed(0);
+        _saldoAwalGrabTunaiCtrl.text =
+            (initBals['grabTunai'] ?? 0).toStringAsFixed(0);
+        _saldoAwalGrabOvoCtrl.text =
+            (initBals['grabOvo'] ?? 0).toStringAsFixed(0);
+        _saldoAwalBcaCtrl.text = (initBals['bca'] ?? 0).toStringAsFixed(0);
+        _saldoAwalMandiriCtrl.text =
+            (initBals['mandiri'] ?? 0).toStringAsFixed(0);
+      });
+      await _saveHeader();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+                'Saldo awal berhasil disinkronkan dari akun & dompet terkini!'),
+            backgroundColor: Color(0xFF2E7D32),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal menarik saldo: $e')),
+        );
+      }
+    }
+  }
+
   Future<void> _saveHeader() async {
     final cashAwal = double.tryParse(_cashAwalCtrl.text) ?? 0;
     final saldoAwalApp = double.tryParse(_saldoAwalAppCtrl.text) ?? 0;
@@ -496,6 +532,23 @@ class _DailyRecapDetailScreenState
           padding: const EdgeInsets.all(16),
           children: [
             _sectionTitle('Saldo Awal'),
+            if (!isClosed)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF2E7D32),
+                      side: const BorderSide(color: Color(0xFF2E7D32)),
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                    ),
+                    icon: const Icon(Icons.sync),
+                    label: const Text('Tarik Saldo Terkini dari Dompet'),
+                    onPressed: _fetchAndApplyLiveBalances,
+                  ),
+                ),
+              ),
             Card(
               margin: const EdgeInsets.only(bottom: 16),
               elevation: 1,
@@ -506,12 +559,14 @@ class _DailyRecapDetailScreenState
                     Row(
                       children: [
                         Expanded(
-                          child: _numField('Cash Awal', _cashAwalCtrl,
+                          child: _numField(
+                              'Cash Fisik Awal', _cashAwalCtrl,
                               enabled: !isClosed),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
-                          child: _numField('ShopeeFood Awal', _saldoAwalAppCtrl,
+                          child: _numField(
+                              'ShopeeFood Awal', _saldoAwalAppCtrl,
                               enabled: !isClosed),
                         ),
                       ],
@@ -527,7 +582,7 @@ class _DailyRecapDetailScreenState
                         const SizedBox(width: 12),
                         Expanded(
                           child: _numField(
-                              'Grab Tunai Awal', _saldoAwalGrabTunaiCtrl,
+                              'Grab Tunai Awal (Driver)', _saldoAwalGrabTunaiCtrl,
                               enabled: !isClosed),
                         ),
                       ],
@@ -549,7 +604,7 @@ class _DailyRecapDetailScreenState
                       ],
                     ),
                     const SizedBox(height: 12),
-                    _numField('BCA Awal', _saldoAwalBcaCtrl,
+                    _numField('BCA Utama Awal', _saldoAwalBcaCtrl,
                         enabled: !isClosed),
                   ],
                 ),

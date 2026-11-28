@@ -154,16 +154,69 @@ class LedgerService {
     return rows.map((r) => AccountBalanceInfo.fromMap(r)).toList();
   }
 
-  /// Mengambil saldo dompet tertentu (misalnya 'Tunai' atau 'Cash')
+  /// Mengambil saldo dompet fisik Tunai/Cash
+  /// PERINGATAN KERAS: 'Grab Tunai' adalah dompet driver (e-wallet), BUKAN Tunai Cash Fisik!
   Future<int> getCashWalletBalance() async {
     final balances = await getAccountBalances();
     for (final b in balances) {
-      final name = b.name.toLowerCase();
-      if (name.contains('tunai') || name.contains('cash')) {
+      final name = b.name.toLowerCase().trim();
+      final kind = b.kind.toLowerCase().trim();
+      // JANGAN PERNAH mengambil Grab Tunai sebagai Cash Fisik
+      if (name.contains('grab')) continue;
+      if (kind == 'cash' ||
+          name.contains('tunai (cash)') ||
+          (name.contains('cash') && !name.contains('grab')) ||
+          (name.contains('tunai') && !name.contains('grab'))) {
         return b.balance;
       }
     }
     return 0;
+  }
+
+  /// Mengambil snapshot saldo seluruh dompet untuk inisialisasi Rekap Harian (Setup Awal)
+  Future<Map<String, double>> getRecapInitialBalances() async {
+    final balances = await getAccountBalances();
+    double cash = 0;
+    double shopee = 0;
+    double grabKredit = 0;
+    double grabTunai = 0;
+    double grabOvo = 0;
+    double mandiri = 0;
+    double bca = 0;
+
+    for (final b in balances) {
+      final name = b.name.toLowerCase().trim();
+      final kind = b.kind.toLowerCase().trim();
+      final bal = b.balance.toDouble();
+
+      if (name.contains('grab tunai')) {
+        grabTunai = bal;
+      } else if (name.contains('grab kredit')) {
+        grabKredit = bal;
+      } else if (name.contains('grab ovo') || (name.contains('ovo') && !name.contains('kredit'))) {
+        grabOvo = bal;
+      } else if (name.contains('shopeefood') || name.contains('shopee')) {
+        shopee = bal;
+      } else if (name.contains('bca') && !name.contains('cadangan')) {
+        bca = bal;
+      } else if (name.contains('mandiri')) {
+        mandiri = bal;
+      } else if (kind == 'cash' ||
+          name.contains('tunai (cash)') ||
+          ((name.contains('tunai') || name.contains('cash')) && !name.contains('grab'))) {
+        cash = bal;
+      }
+    }
+
+    return {
+      'cash': cash,
+      'shopee': shopee,
+      'grabKredit': grabKredit,
+      'grabTunai': grabTunai,
+      'grabOvo': grabOvo,
+      'mandiri': mandiri,
+      'bca': bca,
+    };
   }
 
   Future<Map<String, int>> getPoolBalances() async {

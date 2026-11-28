@@ -12,3 +12,7 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+
+# Allow unified release keystore across devices (PC, Laptop, CI)
+!key.properties
+!upload-keystore.jks
