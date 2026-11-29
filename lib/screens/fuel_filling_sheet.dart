@@ -597,37 +597,6 @@ class _FuelFillingFormSheetState extends ConsumerState<FuelFillingFormSheet> {
                               loading: () => const LinearProgressIndicator(),
                               error: (_, __) => const SizedBox.shrink(),
                             ),
-                            const SizedBox(height: 12),
-
-                            // Pilihan Kas (Pool)
-                            DropdownButtonFormField<String>(
-                              value: _selectedPool,
-                              decoration: InputDecoration(
-                                labelText: 'Alokasi Kas *',
-                                prefixIcon: const Icon(Icons.pie_chart_rounded,
-                                    color: Color(0xFF2E7D32)),
-                                border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(12)),
-                                filled: true,
-                                fillColor: Colors.white,
-                              ),
-                              items: const [
-                                DropdownMenuItem(
-                                  value: 'utama',
-                                  child:
-                                      Text('Kas Utama (XL Satu / Kanvasing)'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'tambahan',
-                                  child: Text('Kas Tambahan (Ojol)'),
-                                ),
-                              ],
-                              onChanged: (val) {
-                                if (val != null) {
-                                  setState(() => _selectedPool = val);
-                                }
-                              },
-                            ),
                           ],
                         ),
                       ),

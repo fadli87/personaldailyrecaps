@@ -1,4 +1,3 @@
-import 'package:sqflite/sqflite.dart';
 import '../models/goal.dart';
 import 'local_db.dart';
 import 'sync_service.dart';

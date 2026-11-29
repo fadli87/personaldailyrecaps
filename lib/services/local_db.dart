@@ -321,18 +321,29 @@ class LocalDb {
           await _addColumnIfMissing(db, 'accounts', 'wallet_key', 'TEXT');
           await _addColumnIfMissing(db, 'accounts', 'opening_date', 'TEXT');
           await _addColumnIfMissing(db, 'accounts', 'opening_locked_at', 'TEXT');
-          // Re-create v_account_balance view to include wallet_key
+          await _addColumnIfMissing(db, 'transactions', 'source_type', 'TEXT');
+          await _addColumnIfMissing(db, 'transactions', 'source_id', 'TEXT');
+          await db.execute('CREATE INDEX IF NOT EXISTS idx_transactions_source ON transactions(source_type, source_id)');
+
+          // Re-create v_account_balance view to include wallet_key & opening_date filter
           await db.execute('DROP VIEW IF EXISTS v_account_balance');
           await db.execute('''
             CREATE VIEW v_account_balance AS
             WITH mv AS (
-              SELECT account_id AS acc, CASE kind WHEN 'income' THEN amount ELSE -amount END AS delta
-                FROM transactions WHERE deleted_at IS NULL AND status = 'cleared'
+              SELECT t.account_id AS acc, CASE t.kind WHEN 'income' THEN t.amount ELSE -t.amount END AS delta
+                FROM transactions t
+                JOIN accounts a ON a.id = t.account_id
+                WHERE t.deleted_at IS NULL AND t.status = 'cleared'
+                  AND t.tanggal >= COALESCE(a.opening_date, '1970-01-01')
               UNION ALL
-              SELECT to_account_id, amount
-                FROM transactions WHERE deleted_at IS NULL AND status = 'cleared' AND kind = 'transfer'
+              SELECT t.to_account_id AS acc, t.amount AS delta
+                FROM transactions t
+                JOIN accounts a ON a.id = t.to_account_id
+                WHERE t.deleted_at IS NULL AND t.status = 'cleared' AND t.kind = 'transfer'
+                  AND t.tanggal >= COALESCE(a.opening_date, '1970-01-01')
             )
             SELECT a.id AS account_id, a.name, a.kind, a.wallet_key, a.opening_balance,
+                   a.opening_date, a.opening_locked_at,
                    a.opening_balance + COALESCE(SUM(mv.delta), 0) AS balance
             FROM accounts a
             LEFT JOIN mv ON mv.acc = a.id

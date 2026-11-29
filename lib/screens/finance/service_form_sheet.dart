@@ -367,59 +367,28 @@ class _ServiceFormSheetState extends ConsumerState<ServiceFormSheet> {
                                 _accountId == null) {
                               _accountId = activeAccounts.first.id;
                             }
-                            return Row(
-                              children: [
-                                Expanded(
-                                  flex: 6,
-                                  child: DropdownButtonFormField<String>(
-                                    value: activeAccounts
-                                            .any((a) => a.id == _accountId)
-                                        ? _accountId
-                                        : null,
-                                    decoration: InputDecoration(
-                                      labelText: 'Rekening Pembayaran',
-                                      filled: true,
-                                      fillColor: Colors.white,
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                    ),
-                                    items: activeAccounts.map((a) {
-                                      return DropdownMenuItem(
-                                        value: a.id,
-                                        child:
-                                            Text('${a.name} (${a.kindText})'),
-                                      );
-                                    }).toList(),
-                                    onChanged: (val) =>
-                                        setState(() => _accountId = val),
-                                  ),
+                            return DropdownButtonFormField<String>(
+                              value: activeAccounts
+                                      .any((a) => a.id == _accountId)
+                                  ? _accountId
+                                  : null,
+                              decoration: InputDecoration(
+                                labelText: 'Rekening Pembayaran',
+                                filled: true,
+                                fillColor: Colors.white,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
                                 ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  flex: 4,
-                                  child: DropdownButtonFormField<String>(
-                                    value: _pool,
-                                    decoration: InputDecoration(
-                                      labelText: 'Kas',
-                                      filled: true,
-                                      fillColor: Colors.white,
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                    ),
-                                    items: const [
-                                      DropdownMenuItem(
-                                          value: 'utama', child: Text('Utama')),
-                                      DropdownMenuItem(
-                                          value: 'tambahan',
-                                          child: Text('Tambahan')),
-                                    ],
-                                    onChanged: (val) =>
-                                        setState(() => _pool = val ?? 'utama'),
-                                  ),
-                                ),
-                              ],
+                              ),
+                              items: activeAccounts.map((a) {
+                                return DropdownMenuItem(
+                                  value: a.id,
+                                  child:
+                                      Text('${a.name} (${a.kindText})'),
+                                );
+                              }).toList(),
+                              onChanged: (val) =>
+                                  setState(() => _accountId = val),
                             );
                           },
                         ),

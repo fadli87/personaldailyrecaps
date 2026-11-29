@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import '../providers/recap_providers.dart';
+import '../providers/finance_providers.dart';
 import '../models/daily_recap.dart';
 import '../models/saldo_mutation.dart';
 import 'home_screen.dart' show currency;
@@ -454,14 +455,41 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
   }
 
   Widget _buildMutationTab(bool isDesktop, String selectedAccount) {
-    final accountOptions = [
-      {'value': 'cash', 'label': 'Tunai'},
-      {'value': 'shopeefood', 'label': 'ShopeeFood (ShopeePay)'},
-      {'value': 'grab_tunai', 'label': 'Grab Tunai'},
-      {'value': 'grab_kredit', 'label': 'Grab Kredit'},
-      {'value': 'grab_ovo', 'label': 'Grab OVO (OVO)'},
-      {'value': 'bca', 'label': 'BCA Utama'},
-    ];
+    final activeAccountsAsync = ref.watch(activeAccountsProvider);
+    final activeAccounts = activeAccountsAsync.value ?? [];
+
+    List<Map<String, String>> accountOptions = [];
+    if (activeAccounts.isNotEmpty) {
+      accountOptions = activeAccounts.map((a) {
+        return {
+          'value': a.id,
+          'label': '${a.name} (${a.kindText})',
+        };
+      }).toList();
+    } else {
+      accountOptions = [
+        {'value': 'cash', 'label': 'Tunai'},
+        {'value': 'shopeefood', 'label': 'ShopeeFood (ShopeePay)'},
+        {'value': 'grab_tunai', 'label': 'Grab Tunai'},
+        {'value': 'grab_kredit', 'label': 'Grab Kredit'},
+        {'value': 'grab_ovo', 'label': 'Grab OVO (OVO)'},
+        {'value': 'bca', 'label': 'BCA Utama'},
+      ];
+    }
+
+    // Pastikan nilai dropdown cocok dengan salah satu value di accountOptions
+    String effectiveSelectedVal = selectedAccount;
+    if (activeAccounts.isNotEmpty) {
+      final matched = activeAccounts.firstWhere(
+        (a) => a.id == selectedAccount || a.walletKey == selectedAccount,
+        orElse: () => activeAccounts.first,
+      );
+      effectiveSelectedVal = matched.id;
+    } else {
+      if (!accountOptions.any((opt) => opt['value'] == selectedAccount)) {
+        effectiveSelectedVal = accountOptions.first['value']!;
+      }
+    }
 
     double saldoAwal = 0.0;
     double totalMasuk = 0.0;
@@ -502,7 +530,7 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
                 const SizedBox(width: 16),
                 Expanded(
                   child: DropdownButtonFormField<String>(
-                    value: selectedAccount,
+                    value: effectiveSelectedVal,
                     decoration: const InputDecoration(
                       border: OutlineInputBorder(),
                       contentPadding:

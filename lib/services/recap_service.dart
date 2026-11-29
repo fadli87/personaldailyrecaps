@@ -184,64 +184,77 @@ class RecapService {
     final nowStr = DateTime.now().toIso8601String();
     final String effectiveOrderId = order.id ?? const Uuid().v4();
 
-    if (order.id == null) {
-      final data = order.toInsertMap()
-        ..['id'] = effectiveOrderId
-        ..['created_at'] = nowStr
-        ..['is_synced'] = 0;
-      await db.insert('daily_order', data);
-    } else {
-      final data = order.toInsertMap()
-        ..['id'] = order.id
-        ..['is_synced'] = 0;
-      await db.update(
-        'daily_order',
-        data,
-        where: 'id = ?',
-        whereArgs: [order.id!],
-      );
-    }
+    // JALANKAN ORDER & POSTING LEDGER DALAM SATU TRANSAKSI ATOMIK (ATURAN C)
+    await db.transaction((txn) async {
+      if (order.id == null) {
+        final data = order.toInsertMap()
+          ..['id'] = effectiveOrderId
+          ..['created_at'] = nowStr
+          ..['is_synced'] = 0;
+        await txn.insert('daily_order', data);
+      } else {
+        final data = order.toInsertMap()
+          ..['id'] = order.id
+          ..['is_synced'] = 0;
+        await txn.update(
+          'daily_order',
+          data,
+          where: 'id = ?',
+          whereArgs: [order.id!],
+        );
+      }
 
-    // POSTING KE TRANSACTIONS LEDGER:
-    // Menghubungkan pemasukan / pengeluaran order ojol ke buku kas keuangan
-    try {
-      await _syncOrderToLedger(db, effectiveOrderId, order);
-    } catch (e) {
-      // Jangan gagalkan penyimpanan order jika posting ledger bermasalah
-    }
+      // Posting seluruh efek order ke ledger
+      await _syncOrderToLedgerInTxn(txn, effectiveOrderId, order);
+    });
 
     _triggerSync();
   }
 
   Future<void> deleteOrder(String id) async {
     final db = await LocalDb.instance.database;
+    final nowStr = DateTime.now().toIso8601String();
 
-    await db.insert('pending_deletions', {
-      'table_name': 'daily_order',
-      'record_id': id,
-    });
+    await db.transaction((txn) async {
+      await txn.insert('pending_deletions', {
+        'table_name': 'daily_order',
+        'record_id': id,
+      });
 
-    await db.delete('daily_order', where: 'id = ?', whereArgs: [id]);
+      await txn.delete('daily_order', where: 'id = ?', whereArgs: [id]);
 
-    // Hapus juga transaksi ledger yang tertaut dengan order ini
-    try {
-      await db.delete(
+      // SOFT-DELETE TRANSAKSI LEDGER DENGAN SOURCE_TYPE = 'order' & SOURCE_ID = id (ATURAN A)
+      final linkedTxs = await txn.query(
         'transactions',
-        where: 'note LIKE ?',
-        whereArgs: ['%[order:$id]%'],
+        where: 'source_type = "order" AND source_id = ? AND deleted_at IS NULL',
+        whereArgs: [id],
       );
-    } catch (_) {}
+
+      for (final tx in linkedTxs) {
+        final txId = tx['id'] as String;
+        await txn.update(
+          'transactions',
+          {'deleted_at': nowStr, 'updated_at': nowStr, 'is_synced': 0},
+          where: 'id = ?',
+          whereArgs: [txId],
+        );
+        await txn.insert('pending_deletions', {
+          'table_name': 'transactions',
+          'record_id': txId,
+        });
+      }
+    });
 
     _triggerSync();
   }
 
-  Future<void> _syncOrderToLedger(
-    Database db,
+  Future<void> _syncOrderToLedgerInTxn(
+    Transaction txn,
     String orderId,
     DailyOrder order,
   ) async {
     // 1. Ambil tanggal dari daily_recap
-    final recapRows = await db.query(
+    final recapRows = await txn.query(
       'daily_recap',
       columns: ['tanggal'],
       where: 'id = ?',
@@ -258,7 +271,7 @@ class RecapService {
       throw StateError('Tipe dompet "${order.walletType}" tidak dikenali.');
     }
 
-    final accounts = await db.query(
+    final accounts = await txn.query(
       'accounts',
       where: 'wallet_key = ? AND is_active = 1 AND deleted_at IS NULL',
       whereArgs: [targetWalletKey],
@@ -268,92 +281,184 @@ class RecapService {
     String? matchedAccountId;
     if (accounts.isNotEmpty) {
       matchedAccountId = accounts.first['id'] as String;
-    } else {
-      // Fallback transisi jika wallet_key belum diset di db:
-      final allAccounts = await db.query(
-        'accounts',
-        where: 'is_active = 1 AND deleted_at IS NULL',
-      );
-      for (final acc in allAccounts) {
-        final accName = (acc['name'] as String).toLowerCase();
-        final accId = acc['id'] as String;
-        if (targetWalletKey == WalletKeys.shopeefood && (accName.contains('shopee') || accName.contains('spay'))) {
-          matchedAccountId = accId;
-          break;
-        } else if (targetWalletKey == WalletKeys.grabOvo && accName.contains('ovo')) {
-          matchedAccountId = accId;
-          break;
-        } else if (targetWalletKey == WalletKeys.bcaUtama && accName.contains('bca') && !accName.contains('cadangan')) {
-          matchedAccountId = accId;
-          break;
-        } else if (targetWalletKey == WalletKeys.grabKredit && accName.contains('grab kredit')) {
-          matchedAccountId = accId;
-          break;
-        } else if (targetWalletKey == WalletKeys.grabTunai && accName.contains('grab tunai')) {
-          matchedAccountId = accId;
-          break;
-        } else if (targetWalletKey == WalletKeys.cash && (accName == 'tunai' || accName == 'cash' || accName.contains('kas tunai'))) {
-          matchedAccountId = accId;
-          break;
-        }
-      }
     }
 
-    // TIDAK BOLEH fallback ke accounts.first!
     if (matchedAccountId == null) {
-      throw StateError('Dompet untuk "${WalletKeys.defaultName(targetWalletKey)}" belum dibuat di daftar Akun. Silakan buat dompet tersebut terlebih dahulu.');
+      throw StateError('Dompet untuk "${WalletKeys.defaultName(targetWalletKey)}" belum dibuat di daftar Akun.');
     }
 
-    // Hapus transaksi lama yang terkait dengan order ini jika sebelumnya sudah ada
-    await db.delete(
-      'transactions',
-      where: 'note LIKE ?',
-      whereArgs: ['%[order:$orderId]%'],
+    // Ambil akun tunai fisik
+    final cashAccounts = await txn.query(
+      'accounts',
+      where: 'wallet_key = ? AND is_active = 1 AND deleted_at IS NULL',
+      whereArgs: [WalletKeys.cash],
+      limit: 1,
     );
+    final cashAccountId = cashAccounts.isNotEmpty ? cashAccounts.first['id'] as String : null;
 
     final nowStr = DateTime.now().toIso8601String();
-    final noteTag =
-        '[order:$orderId] ${order.keterangan ?? "Order Ojol #${order.urutan}"}';
 
-    // Jika ada pemasukan (income)
+    // SOFT-DELETE TRANSAKSI LAMA TERLEBIH DAHULU (ATURAN A)
+    final existingTxs = await txn.query(
+      'transactions',
+      where: 'source_type = "order" AND source_id = ? AND deleted_at IS NULL',
+      whereArgs: [orderId],
+    );
+    for (final oldTx in existingTxs) {
+      final oldId = oldTx['id'] as String;
+      await txn.update(
+        'transactions',
+        {'deleted_at': nowStr, 'updated_at': nowStr, 'is_synced': 0},
+        where: 'id = ?',
+        whereArgs: [oldId],
+      );
+      await txn.insert('pending_deletions', {
+        'table_name': 'transactions',
+        'record_id': oldId,
+      });
+    }
+
+    // POSTING EFEK LENGKAP ORDER (ATURAN B):
+    // 1. Pemasukan (Income) di dompet order
     if (order.income > 0) {
-      final txId = const Uuid().v4();
-      await db.insert('transactions', {
-        'id': txId,
+      await txn.insert('transactions', {
+        'id': const Uuid().v4(),
         'tanggal': dateStr,
         'kind': 'income',
         'amount': order.income.round(),
         'account_id': matchedAccountId,
         'pool': 'utama',
-        'activity': 'ojol',
+        'activity': 'pekerjaan',
         'category': 'Setoran ojol',
+        'source_type': 'order',
+        'source_id': orderId,
         'status': 'cleared',
-        'note': noteTag,
+        'note': '[order:$orderId] Income #${order.urutan}',
         'created_at': nowStr,
         'updated_at': nowStr,
         'is_synced': 0,
       });
     }
 
-    // Jika ada pengeluaran (expense)
+    // 2. Pengeluaran (Expense) di dompet order
     if (order.expense > 0) {
-      final txId = const Uuid().v4();
       final isBbm = order.isFuelExpense;
-      await db.insert('transactions', {
-        'id': txId,
+      await txn.insert('transactions', {
+        'id': const Uuid().v4(),
         'tanggal': dateStr,
         'kind': 'expense',
         'amount': order.expense.round(),
         'account_id': matchedAccountId,
         'pool': 'utama',
-        'activity': isBbm ? 'kendaraan' : 'ojol',
+        'activity': isBbm ? 'kendaraan' : 'pekerjaan',
         'category': isBbm ? 'BBM' : 'Operasional ojol',
+        'source_type': 'order',
+        'source_id': orderId,
         'status': 'cleared',
-        'note': noteTag,
+        'note': '[order:$orderId] Expense #${order.urutan}',
         'created_at': nowStr,
         'updated_at': nowStr,
         'is_synced': 0,
       });
+    }
+
+    // 3. Potong Saldo App (Deduct Cash App) -> Pengurangan di dompet aplikasi (Grab/Shopee)
+    if (order.deductCashApp > 0) {
+      await txn.insert('transactions', {
+        'id': const Uuid().v4(),
+        'tanggal': dateStr,
+        'kind': 'expense',
+        'amount': order.deductCashApp.round(),
+        'account_id': matchedAccountId,
+        'pool': 'utama',
+        'activity': 'pekerjaan',
+        'category': 'Potongan saldo aplikasi',
+        'source_type': 'order',
+        'source_id': orderId,
+        'status': 'cleared',
+        'note': '[order:$orderId] Deduct Saldo App #${order.urutan}',
+        'created_at': nowStr,
+        'updated_at': nowStr,
+        'is_synced': 0,
+      });
+    }
+
+    // 4. Pembayaran Tunai Pelanggan (Cust Pay) & Kembalian (Cust Change) di Dompet Tunai Fisik
+    if (cashAccountId != null) {
+      if (order.custPay > 0) {
+        await txn.insert('transactions', {
+          'id': const Uuid().v4(),
+          'tanggal': dateStr,
+          'kind': 'income',
+          'amount': order.custPay.round(),
+          'account_id': cashAccountId,
+          'pool': 'utama',
+          'activity': 'pekerjaan',
+          'category': 'Uang bayar pelanggan',
+          'source_type': 'order',
+          'source_id': orderId,
+          'status': 'cleared',
+          'note': '[order:$orderId] Cust Pay #${order.urutan}',
+          'created_at': nowStr,
+          'updated_at': nowStr,
+          'is_synced': 0,
+        });
+      }
+
+      if (order.custChange > 0) {
+        await txn.insert('transactions', {
+          'id': const Uuid().v4(),
+          'tanggal': dateStr,
+          'kind': 'expense',
+          'amount': order.custChange.round(),
+          'account_id': cashAccountId,
+          'pool': 'utama',
+          'activity': 'pekerjaan',
+          'category': 'Kembalian pelanggan',
+          'source_type': 'order',
+          'source_id': orderId,
+          'status': 'cleared',
+          'note': '[order:$orderId] Cust Change #${order.urutan}',
+          'created_at': nowStr,
+          'updated_at': nowStr,
+          'is_synced': 0,
+        });
+      }
+    }
+
+    // 5. Top Up Saldo Dompet -> Transfer dari Sumber (topup_source) ke Dompet Target
+    if (order.saldoTopUp > 0) {
+      final sourceKey = WalletKeys.mapOrderWalletTypeToKey(order.topupSource);
+      if (sourceKey != null) {
+        final srcAccounts = await txn.query(
+          'accounts',
+          where: 'wallet_key = ? AND is_active = 1 AND deleted_at IS NULL',
+          whereArgs: [sourceKey],
+          limit: 1,
+        );
+        if (srcAccounts.isNotEmpty) {
+          final srcAccId = srcAccounts.first['id'] as String;
+          await txn.insert('transactions', {
+            'id': const Uuid().v4(),
+            'tanggal': dateStr,
+            'kind': 'transfer',
+            'amount': order.saldoTopUp.round(),
+            'account_id': srcAccId,
+            'to_account_id': matchedAccountId,
+            'pool': 'utama',
+            'to_pool': 'utama',
+            'activity': 'pekerjaan',
+            'category': 'Top Up Dompet',
+            'source_type': 'order',
+            'source_id': orderId,
+            'status': 'cleared',
+            'note': '[order:$orderId] Top Up #${order.urutan}',
+            'created_at': nowStr,
+            'updated_at': nowStr,
+            'is_synced': 0,
+          });
+        }
+      }
     }
   }
 
@@ -417,15 +522,114 @@ class RecapService {
     String? insentifWalletType,
   }) async {
     final db = await LocalDb.instance.database;
+    final nowStr = DateTime.now().toIso8601String();
 
-    await db.insert('daily_extra', {
-      'daily_recap_id': dailyRecapId,
-      'tip': tip,
-      'insentif': insentif,
-      'tip_wallet_type': tipWalletType,
-      'insentif_wallet_type': insentifWalletType,
-      'is_synced': 0,
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    await db.transaction((txn) async {
+      await txn.insert('daily_extra', {
+        'daily_recap_id': dailyRecapId,
+        'tip': tip,
+        'insentif': insentif,
+        'tip_wallet_type': tipWalletType,
+        'insentif_wallet_type': insentifWalletType,
+        'is_synced': 0,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+      // Ambil tanggal rekap
+      final recapRows = await txn.query(
+        'daily_recap',
+        columns: ['tanggal'],
+        where: 'id = ?',
+        whereArgs: [dailyRecapId],
+        limit: 1,
+      );
+      final String dateStr = recapRows.isNotEmpty
+          ? (recapRows.first['tanggal'] as String)
+          : DateTime.now().toIso8601String().split('T').first;
+
+      // Soft-delete transaksi tip & insentif lama untuk rekap ini
+      final oldExtras = await txn.query(
+        'transactions',
+        where: '(source_type = "tip" OR source_type = "insentif") AND source_id = ? AND deleted_at IS NULL',
+        whereArgs: [dailyRecapId],
+      );
+      for (final oldTx in oldExtras) {
+        final oldId = oldTx['id'] as String;
+        await txn.update(
+          'transactions',
+          {'deleted_at': nowStr, 'updated_at': nowStr, 'is_synced': 0},
+          where: 'id = ?',
+          whereArgs: [oldId],
+        );
+        await txn.insert('pending_deletions', {
+          'table_name': 'transactions',
+          'record_id': oldId,
+        });
+      }
+
+      // Posting Tip ke Ledger jika ada
+      if (tip > 0 && tipWalletType != null) {
+        final tipKey = WalletKeys.mapOrderWalletTypeToKey(tipWalletType);
+        if (tipKey != null) {
+          final tipAccounts = await txn.query(
+            'accounts',
+            where: 'wallet_key = ? AND is_active = 1 AND deleted_at IS NULL',
+            whereArgs: [tipKey],
+            limit: 1,
+          );
+          if (tipAccounts.isNotEmpty) {
+            await txn.insert('transactions', {
+              'id': const Uuid().v4(),
+              'tanggal': dateStr,
+              'kind': 'income',
+              'amount': tip.round(),
+              'account_id': tipAccounts.first['id'] as String,
+              'pool': 'utama',
+              'activity': 'pekerjaan',
+              'category': 'Tip ojol',
+              'source_type': 'tip',
+              'source_id': dailyRecapId,
+              'status': 'cleared',
+              'note': 'Tip harian ojol',
+              'created_at': nowStr,
+              'updated_at': nowStr,
+              'is_synced': 0,
+            });
+          }
+        }
+      }
+
+      // Posting Insentif ke Ledger jika ada
+      if (insentif > 0 && insentifWalletType != null) {
+        final insKey = WalletKeys.mapOrderWalletTypeToKey(insentifWalletType);
+        if (insKey != null) {
+          final insAccounts = await txn.query(
+            'accounts',
+            where: 'wallet_key = ? AND is_active = 1 AND deleted_at IS NULL',
+            whereArgs: [insKey],
+            limit: 1,
+          );
+          if (insAccounts.isNotEmpty) {
+            await txn.insert('transactions', {
+              'id': const Uuid().v4(),
+              'tanggal': dateStr,
+              'kind': 'income',
+              'amount': insentif.round(),
+              'account_id': insAccounts.first['id'] as String,
+              'pool': 'utama',
+              'activity': 'pekerjaan',
+              'category': 'Insentif ojol',
+              'source_type': 'insentif',
+              'source_id': dailyRecapId,
+              'status': 'cleared',
+              'note': 'Insentif harian ojol',
+              'created_at': nowStr,
+              'updated_at': nowStr,
+              'is_synced': 0,
+            });
+          }
+        }
+      }
+    });
 
     _triggerSync();
   }
@@ -527,7 +731,7 @@ class RecapService {
   }
 
   Future<List<SaldoMutation>> getWalletMutations(
-    String walletType,
+    String walletIdentifier,
     DateTime start,
     DateTime end,
   ) async {
@@ -535,240 +739,164 @@ class RecapService {
     final endStr = end.toIso8601String().split('T').first;
     final db = await LocalDb.instance.database;
 
-    final recapsData = await db.query(
-      'daily_recap_summary',
-      where: 'tanggal BETWEEN ? AND ?',
-      whereArgs: [startStr, endStr],
-      orderBy: 'tanggal ASC',
-    );
-    final recaps = recapsData.map((e) => DailyRecap.fromSummaryMap(e)).toList();
+    // 1. Normalisasi identifier ke wallet_key jika ada
+    String targetWalletKey =
+        WalletKeys.mapOrderWalletTypeToKey(walletIdentifier) ?? walletIdentifier;
+    if (walletIdentifier == 'bca') targetWalletKey = WalletKeys.bcaUtama;
+    if (walletIdentifier == 'cash') targetWalletKey = WalletKeys.cash;
 
-    final ordersData = await db.rawQuery(
-      '''
-      SELECT o.*, r.tanggal as recap_tanggal
-      FROM daily_order o
-      INNER JOIN daily_recap r ON o.daily_recap_id = r.id
-      WHERE r.tanggal BETWEEN ? AND ?
-      ORDER BY r.tanggal ASC, o.urutan ASC
-    ''',
-      [startStr, endStr],
+    // 2. Temukan akun di database berdasarkan ID atau wallet_key
+    List<Map<String, dynamic>> accountRows = await db.query(
+      'accounts',
+      where: 'deleted_at IS NULL AND (id = ? OR wallet_key = ?)',
+      whereArgs: [walletIdentifier, targetWalletKey],
+      limit: 1,
     );
-    final orders = ordersData.map((e) => DailyOrder.fromMap(e)).toList();
+
+    // Fallback pencarian bila wallet_key belum terpasang (misal akun Tunai)
+    if (accountRows.isEmpty && targetWalletKey == WalletKeys.cash) {
+      accountRows = await db.query(
+        'accounts',
+        where:
+            'deleted_at IS NULL AND (LOWER(name) = "tunai" OR LOWER(name) LIKE "%tunai%")',
+        limit: 1,
+      );
+    }
+
+    if (accountRows.isEmpty) {
+      return [];
+    }
+
+    final account = accountRows.first;
+    final accountId = account['id'] as String;
+    final double openingBalance =
+        (account['opening_balance'] as num?)?.toDouble() ?? 0.0;
+    final String? openingDateStr = account['opening_date'] as String?;
+
+    // 3. Hitung saldo awal periode (opening_balance + selisih transaksi sebelum startStr, menghormati opening_date)
+    double startPeriodBalance = openingBalance;
+
+    final prevTxQuery = '''
+      SELECT 
+        SUM(CASE 
+          WHEN kind = 'income' AND account_id = ? THEN amount
+          WHEN kind = 'expense' AND account_id = ? THEN -amount
+          WHEN kind = 'transfer' AND to_account_id = ? THEN amount
+          WHEN kind = 'transfer' AND account_id = ? THEN -amount
+          ELSE 0 
+        END) as net_diff
+      FROM transactions
+      WHERE (account_id = ? OR to_account_id = ?)
+        AND status = 'cleared'
+        AND deleted_at IS NULL
+        AND tanggal < ?
+        AND (? IS NULL OR tanggal >= ?)
+    ''';
+
+    final prevRows = await db.rawQuery(prevTxQuery, [
+      accountId,
+      accountId,
+      accountId,
+      accountId,
+      accountId,
+      accountId,
+      startStr,
+      openingDateStr,
+      openingDateStr,
+    ]);
+
+    if (prevRows.isNotEmpty && prevRows.first['net_diff'] != null) {
+      startPeriodBalance += (prevRows.first['net_diff'] as num).toDouble();
+    }
+
+    // 4. Ambil semua transaksi cleared dalam periode [startStr, endStr]
+    final txQuery = '''
+      SELECT t.*,
+             from_acc.name as from_acc_name,
+             to_acc.name as to_acc_name
+      FROM transactions t
+      LEFT JOIN accounts from_acc ON t.account_id = from_acc.id
+      LEFT JOIN accounts to_acc ON t.to_account_id = to_acc.id
+      WHERE (t.account_id = ? OR t.to_account_id = ?)
+        AND t.status = 'cleared'
+        AND t.deleted_at IS NULL
+        AND t.tanggal BETWEEN ? AND ?
+        AND (? IS NULL OR t.tanggal >= ?)
+      ORDER BY t.tanggal ASC, t.created_at ASC
+    ''';
+
+    final txRows = await db.rawQuery(txQuery, [
+      accountId,
+      accountId,
+      startStr,
+      endStr,
+      openingDateStr,
+      openingDateStr,
+    ]);
 
     final List<SaldoMutation> mutations = [];
-    if (recaps.isEmpty) return mutations;
+    double currentBalance = startPeriodBalance;
 
-    final firstRecap = recaps.first;
-    double currentBalance = 0;
-
-    if (walletType == 'cash') {
-      currentBalance = firstRecap.cashAwal;
-    } else if (walletType == 'shopeefood') {
-      currentBalance = firstRecap.saldoAwalApp;
-    } else if (walletType == 'grab_kredit') {
-      currentBalance = firstRecap.saldoAwalGrabKredit;
-    } else if (walletType == 'grab_tunai') {
-      currentBalance = firstRecap.saldoAwalGrabTunai;
-    } else if (walletType == 'grab_ovo') {
-      currentBalance = firstRecap.saldoAwalGrabOvo;
-    } else if (walletType == 'mandiri') {
-      currentBalance = firstRecap.saldoAwalMandiri;
-    } else if (walletType == 'bca') {
-      currentBalance = firstRecap.saldoAwalBca;
-    }
-
-    for (final recap in recaps) {
-      if (recap.id != firstRecap.id) {
-        double dayStartBalance = 0;
-        if (walletType == 'cash') {
-          dayStartBalance = recap.cashAwal;
-        } else if (walletType == 'shopeefood') {
-          dayStartBalance = recap.saldoAwalApp;
-        } else if (walletType == 'grab_kredit') {
-          dayStartBalance = recap.saldoAwalGrabKredit;
-        } else if (walletType == 'grab_tunai') {
-          dayStartBalance = recap.saldoAwalGrabTunai;
-        } else if (walletType == 'grab_ovo') {
-          dayStartBalance = recap.saldoAwalGrabOvo;
-        } else if (walletType == 'mandiri') {
-          dayStartBalance = recap.saldoAwalMandiri;
-        } else if (walletType == 'bca') {
-          dayStartBalance = recap.saldoAwalBca;
-        }
-
-        if (currentBalance != dayStartBalance) {
-          mutations.add(
-            SaldoMutation(
-              tanggal: recap.tanggal,
-              keterangan: 'Penyesuaian Saldo Awal Hari',
-              debit: currentBalance > dayStartBalance
-                  ? (currentBalance - dayStartBalance)
-                  : 0,
-              kredit: dayStartBalance > currentBalance
-                  ? (dayStartBalance - currentBalance)
-                  : 0,
-              runningBalance: dayStartBalance,
-            ),
-          );
-          currentBalance = dayStartBalance;
-        }
-      } else {
-        mutations.add(
-          SaldoMutation(
-            tanggal: recap.tanggal,
-            keterangan: 'Saldo Awal',
-            debit: 0,
-            kredit: 0,
-            runningBalance: currentBalance,
-          ),
-        );
-      }
-
-      final dayOrders = orders
-          .where((o) => o.dailyRecapId == recap.id)
-          .toList();
-
-      for (final o in dayOrders) {
-        double credit = 0;
-        double debit = 0;
-
-        if (walletType == 'cash') {
-          credit = o.custPay + (o.walletType == 'cash' ? o.income : 0);
-          debit =
-              o.custChange +
-              (o.topupSource == 'cash' ? o.saldoTopUp : 0) +
-              (o.walletType == 'cash' ? o.expense : 0);
-        } else {
-          if (o.walletType == walletType) {
-            credit = o.income + o.saldoTopUp;
-            debit = o.expense + o.deductCashApp;
-          }
-          if (o.topupSource == walletType) {
-            debit += o.saldoTopUp;
-          }
-        }
-
-        if (credit > 0 || debit > 0) {
-          currentBalance += credit - debit;
-
-          String ket = '';
-          if (o.platform != null && o.platform!.isNotEmpty) {
-            ket = '${o.platform} (Order ${o.urutan})';
-          } else if (o.keterangan != null && o.keterangan!.isNotEmpty) {
-            ket = o.keterangan!;
-          } else if (o.income > 0) {
-            ket = 'Pemasukan (Order ${o.urutan})';
-          } else if (o.expense > 0) {
-            ket = 'Pengeluaran (Order ${o.urutan})';
-          } else if (o.saldoTopUp > 0) {
-            ket = 'Top Up';
-          } else {
-            ket = 'Transaksi ${o.urutan}';
-          }
-
-          mutations.add(
-            SaldoMutation(
-              tanggal: recap.tanggal,
-              keterangan: ket,
-              debit: debit,
-              kredit: credit,
-              runningBalance: currentBalance,
-            ),
-          );
-        }
-      }
-
-      // Add tip mutation if it matches the current wallet type
-      if (recap.tip > 0 && recap.tipWalletType == walletType) {
-        currentBalance += recap.tip;
-        mutations.add(
-          SaldoMutation(
-            tanggal: recap.tanggal,
-            keterangan: 'Tip Harian',
-            debit: 0,
-            kredit: recap.tip,
-            runningBalance: currentBalance,
-          ),
-        );
-      }
-
-      // Add insentif mutation if it matches the current wallet type
-      if (recap.insentif > 0 && recap.insentifWalletType == walletType) {
-        currentBalance += recap.insentif;
-        mutations.add(
-          SaldoMutation(
-            tanggal: recap.tanggal,
-            keterangan: 'Insentif / Bonus Harian',
-            debit: 0,
-            kredit: recap.insentif,
-            runningBalance: currentBalance,
-          ),
-        );
-      }
-    }
-
-    // --- INTEGRASI SATU SUMBER KEBENARAN DARI BUKU KAS (TRANSACTIONS) ---
-    // Cari id akun yang sesuai dengan walletType
-    final targetWalletKey = WalletKeys.mapOrderWalletTypeToKey(walletType);
-    final accountRows = await db.query(
-      'accounts',
-      where: 'deleted_at IS NULL AND (wallet_key = ? OR id = ?)',
-      whereArgs: [targetWalletKey ?? walletType, walletType],
+    // Baris pertama: Saldo Awal Periode
+    mutations.add(
+      SaldoMutation(
+        tanggal: start,
+        keterangan: 'Saldo Awal',
+        debit: 0,
+        kredit: 0,
+        runningBalance: currentBalance,
+      ),
     );
 
-    if (accountRows.isNotEmpty) {
-      final accId = accountRows.first['id'] as String;
-      // Ambil transaksi ledger langsung di akun ini dalam rentang tanggal
-      final ledgerTxs = await db.query(
-        'transactions',
-        where: 'deleted_at IS NULL AND status = "cleared" AND (account_id = ? OR to_account_id = ?) AND tanggal BETWEEN ? AND ?',
-        whereArgs: [accId, accId, startStr, endStr],
-        orderBy: 'tanggal ASC, created_at ASC',
-      );
+    for (final tx in txRows) {
+      final kind = tx['kind'] as String;
+      final amount = (tx['amount'] as num).toDouble();
+      final tanggalStr = tx['tanggal'] as String;
+      final txDate = DateTime.tryParse(tanggalStr) ?? start;
+      final note = (tx['note'] as String?)?.trim() ?? '';
+      final category = (tx['category'] as String?)?.trim() ?? '';
+      final fromAccId = tx['account_id'] as String;
+      final toAccId = tx['to_account_id'] as String?;
+      final fromName = tx['from_acc_name'] as String? ?? 'Rekening';
+      final toName = tx['to_acc_name'] as String? ?? 'Rekening Lain';
 
-      for (final tx in ledgerTxs) {
-        final txNote = tx['note'] as String? ?? '';
-        // Abaikan transaksi yang merupakan cermin dari [order:...] agar tidak dihitung ganda
-        if (txNote.contains('[order:')) continue;
+      double debit = 0;
+      double kredit = 0;
+      String keterangan = '';
 
-        final txKind = tx['kind'] as String;
-        final txAmount = ((tx['amount'] as num?)?.toDouble()) ?? 0.0;
-        final txTanggal = DateTime.parse(tx['tanggal'] as String);
-        final txCategory = tx['category'] as String?;
-        final txAccId = tx['account_id'] as String;
-        final txToAccId = tx['to_account_id'] as String?;
-
-        double debit = 0;
-        double credit = 0;
-
-        if (txKind == 'income') {
-          credit = txAmount;
-        } else if (txKind == 'expense') {
-          debit = txAmount;
-        } else if (txKind == 'transfer') {
-          if (txAccId == accId) {
-            debit = txAmount;
-          } else if (txToAccId == accId) {
-            credit = txAmount;
-          }
+      if (kind == 'income') {
+        kredit = amount;
+        keterangan = note.isNotEmpty
+            ? note
+            : (category.isNotEmpty ? category : 'Pemasukan');
+      } else if (kind == 'expense') {
+        debit = amount;
+        keterangan = note.isNotEmpty
+            ? note
+            : (category.isNotEmpty ? category : 'Pengeluaran');
+      } else if (kind == 'transfer') {
+        if (fromAccId == accountId) {
+          debit = amount;
+          keterangan =
+              'Transfer ke $toName${note.isNotEmpty ? ' ($note)' : ''}';
+        } else if (toAccId == accountId) {
+          kredit = amount;
+          keterangan =
+              'Transfer dari $fromName${note.isNotEmpty ? ' ($note)' : ''}';
         }
-
-        currentBalance += (credit - debit);
-
-        String ket = txNote.isNotEmpty
-            ? txNote
-            : (txCategory ?? (txKind == 'income' ? 'Pemasukan Kas' : 'Pengeluaran Kas'));
-
-        mutations.add(
-          SaldoMutation(
-            tanggal: txTanggal,
-            keterangan: ket,
-            debit: debit,
-            kredit: credit,
-            runningBalance: currentBalance,
-          ),
-        );
       }
+
+      currentBalance += (kredit - debit);
+
+      mutations.add(
+        SaldoMutation(
+          tanggal: txDate,
+          keterangan: keterangan,
+          debit: debit,
+          kredit: kredit,
+          runningBalance: currentBalance,
+        ),
+      );
     }
 
     return mutations;

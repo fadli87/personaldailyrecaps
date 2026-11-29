@@ -20,7 +20,6 @@ class FinanceSummaryTab extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final selectedMonth = ref.watch(financeMonthProvider);
     final summaryAsync = ref.watch(monthSummaryProvider);
-    final poolBalancesAsync = ref.watch(poolBalancesProvider);
     final accountBalancesAsync = ref.watch(accountBalancesProvider);
     final serviceDueAsync = ref.watch(serviceDueProvider);
     final vehiclesAsync = ref.watch(vehiclesProvider);
@@ -34,7 +33,6 @@ class FinanceSummaryTab extends ConsumerWidget {
           await SyncService.sync();
         } catch (_) {}
         ref.invalidate(monthSummaryProvider);
-        ref.invalidate(poolBalancesProvider);
         ref.invalidate(accountBalancesProvider);
         ref.invalidate(serviceDueProvider);
         ref.invalidate(vehiclesProvider);
@@ -85,7 +83,7 @@ class FinanceSummaryTab extends ConsumerWidget {
           const SizedBox(height: 16),
 
           // --- KARTU SALDO KAS & TOTAL REKENING ---
-          _buildCashPoolCard(context, poolBalancesAsync, accountBalancesAsync),
+          _buildCashPoolCard(context, accountBalancesAsync),
           const SizedBox(height: 16),
 
           // --- AKSI CEPAT ---
@@ -144,7 +142,6 @@ class FinanceSummaryTab extends ConsumerWidget {
 
   Widget _buildCashPoolCard(
     BuildContext context,
-    AsyncValue<Map<String, int>> poolAsync,
     AsyncValue<List<dynamic>> accountsAsync,
   ) {
     return Container(
@@ -365,7 +362,6 @@ class FinanceSummaryTab extends ConsumerWidget {
     final profits = summary.activityProfits as Map<String, dynamic>;
     final kanvasing = profits['kanvasing'];
     final ojol = profits['ojol'];
-    final pribadi = profits['pribadi'];
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -471,64 +467,6 @@ class FinanceSummaryTab extends ConsumerWidget {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildJobProfitRow({
-    required String label,
-    required Color color,
-    required int income,
-    required int directExpense,
-    required int allocatedVehicle,
-    required int profit,
-    bool isPersonal = false,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration:
-                      BoxDecoration(color: color, shape: BoxShape.circle),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  label,
-                  style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 14),
-                ),
-              ],
-            ),
-            Text(
-              currency.format(profit),
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 15,
-                color:
-                    profit >= 0 ? Colors.green.shade700 : Colors.red.shade700,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              isPersonal
-                  ? 'Pengeluaran: ${currency.format(directExpense)} · Motor: ${currency.format(allocatedVehicle)}'
-                  : 'Masuk: ${currency.format(income)} · Biaya: ${currency.format(directExpense)} · Motor: ${currency.format(allocatedVehicle)}',
-              style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-            ),
-          ],
-        ),
-      ],
     );
   }
 

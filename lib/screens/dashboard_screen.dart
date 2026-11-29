@@ -6,6 +6,7 @@ import '../providers/recap_providers.dart';
 import '../models/daily_recap.dart';
 import '../models/fuel_filling.dart';
 import '../services/sync_service.dart';
+import '../services/ledger_service.dart';
 import '../screens/fuel_filling_sheet.dart';
 import '../providers/finance_providers.dart';
 import 'home_screen.dart' show currency;
@@ -67,7 +68,8 @@ class DashboardScreen extends ConsumerWidget {
                   return LayoutBuilder(
                     builder: (context, constraints) {
                       return ListView(
-                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 20, vertical: 24),
                         physics: const AlwaysScrollableScrollPhysics(),
                         children: [
                           _buildHeader(context, ref),
@@ -1329,28 +1331,36 @@ class DashboardScreen extends ConsumerWidget {
     }
 
     final double cashVal = balances.isNotEmpty
-        ? (getLiveBal('tunai', 'grab') != 0 ? getLiveBal('tunai', 'grab') : getLiveBal('cash'))
+        ? (getLiveBal('tunai', 'grab') != 0
+            ? getLiveBal('tunai', 'grab')
+            : getLiveBal('cash'))
         : (latest?.cashAkhir ?? 0.0);
-    final double spVal = balances.isNotEmpty ? getLiveBal('shopee') : (latest?.saldoAkhirApp ?? 0.0);
-    final double grabTunaiVal = balances.isNotEmpty ? getLiveBal('grab tunai') : (latest?.saldoAkhirGrabTunai ?? 0.0);
-    final double grabKreditVal = balances.isNotEmpty ? getLiveBal('grab kredit') : (latest?.saldoAkhirGrabKredit ?? 0.0);
-    final double grabOvoVal = balances.isNotEmpty ? getLiveBal('ovo') : (latest?.saldoAkhirGrabOvo ?? 0.0);
-    final double bcaVal = balances.isNotEmpty ? getLiveBal('bca', 'cadangan') : (latest?.saldoAkhirBca ?? 0.0);
+    final double spVal = balances.isNotEmpty
+        ? getLiveBal('shopee')
+        : (latest?.saldoAkhirApp ?? 0.0);
+    final double grabTunaiVal = balances.isNotEmpty
+        ? getLiveBal('grab tunai')
+        : (latest?.saldoAkhirGrabTunai ?? 0.0);
+    final double grabKreditVal = balances.isNotEmpty
+        ? getLiveBal('grab kredit')
+        : (latest?.saldoAkhirGrabKredit ?? 0.0);
+    final double grabOvoVal = balances.isNotEmpty
+        ? getLiveBal('ovo')
+        : (latest?.saldoAkhirGrabOvo ?? 0.0);
+    final double bcaVal = balances.isNotEmpty
+        ? getLiveBal('bca', 'cadangan')
+        : (latest?.saldoAkhirBca ?? 0.0);
     final double bcaCadanganVal = getLiveBal('cadangan');
 
     final wallets = [
-      _WalletBalanceItem('cash', 'Kas Tunai', cashVal,
-          Icons.money_outlined, Colors.teal),
+      _WalletBalanceItem(
+          'cash', 'Kas Tunai', cashVal, Icons.money_outlined, Colors.teal),
       _WalletBalanceItem('shopeefood', 'ShopeeFood', spVal,
           Icons.fastfood_outlined, Colors.orange),
       _WalletBalanceItem('grab_tunai', 'Grab Tunai', grabTunaiVal,
           Icons.account_balance_wallet_outlined, Colors.green),
-      _WalletBalanceItem(
-          'grab_kredit',
-          'Grab Kredit',
-          grabKreditVal,
-          Icons.local_taxi_outlined,
-          Colors.lightGreen),
+      _WalletBalanceItem('grab_kredit', 'Grab Kredit', grabKreditVal,
+          Icons.local_taxi_outlined, Colors.lightGreen),
       _WalletBalanceItem('grab_ovo', 'Grab OVO', grabOvoVal,
           Icons.phone_android_outlined, Colors.purple),
       _WalletBalanceItem('bca', 'Bank BCA', bcaVal,
@@ -2060,7 +2070,7 @@ class DashboardScreen extends ConsumerWidget {
 
   Widget _buildFinanceAndServiceQuickCards(
       BuildContext context, WidgetRef ref) {
-    final poolBalancesAsync = ref.watch(poolBalancesProvider);
+    final accountBalancesAsync = ref.watch(accountBalancesProvider);
     final serviceDueAsync = ref.watch(serviceDueProvider);
 
     return LayoutBuilder(
@@ -2096,7 +2106,7 @@ class DashboardScreen extends ConsumerWidget {
                             size: 18, color: const Color(0xFF2E7D32)),
                         const SizedBox(width: 8),
                         const Text(
-                          'Saldo Kas',
+                          'Saldo Kas & Rekening',
                           style: TextStyle(
                               fontWeight: FontWeight.bold, fontSize: 13),
                         ),
@@ -2107,23 +2117,35 @@ class DashboardScreen extends ConsumerWidget {
                   ],
                 ),
                 const SizedBox(height: 12),
-                poolBalancesAsync.when(
+                accountBalancesAsync.when(
                   loading: () => const LinearProgressIndicator(),
-                  error: (_, __) => const Text('Gagal memuat kas',
+                  error: (_, __) => const Text('Gagal memuat saldo',
                       style: TextStyle(fontSize: 12)),
-                  data: (pools) {
-                    final utama = pools['utama'] ?? 0;
-                    final tambahan = pools['tambahan'] ?? 0;
+                  data: (balances) {
+                    final cashAccount = balances.firstWhere(
+                      (b) =>
+                          b.walletKey == 'cash' ||
+                          b.name.toLowerCase().contains('tunai'),
+                      orElse: () => const AccountBalanceInfo(
+                        accountId: '',
+                        name: 'Tunai',
+                        kind: 'cash',
+                        openingBalance: 0,
+                        balance: 0,
+                      ),
+                    );
+                    final totalLiquidity =
+                        balances.fold<int>(0, (sum, b) => sum + b.balance);
                     return Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Kas Utama',
+                            Text('Kas Tunai',
                                 style: TextStyle(
                                     fontSize: 11, color: Colors.grey.shade600)),
-                            Text(currency.format(utama),
+                            Text(currency.format(cashAccount.balance),
                                 style: const TextStyle(
                                     fontWeight: FontWeight.bold, fontSize: 13)),
                           ],
@@ -2131,10 +2153,10 @@ class DashboardScreen extends ConsumerWidget {
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
-                            Text('Kas Tambahan',
+                            Text('Total Likuiditas',
                                 style: TextStyle(
                                     fontSize: 11, color: Colors.grey.shade600)),
-                            Text(currency.format(tambahan),
+                            Text(currency.format(totalLiquidity),
                                 style: const TextStyle(
                                     fontWeight: FontWeight.bold, fontSize: 13)),
                           ],

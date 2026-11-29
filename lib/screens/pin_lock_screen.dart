@@ -33,7 +33,6 @@ class _PinLockScreenState extends State<PinLockScreen> {
   // State untuk Verifikasi Pertanyaan Keamanan (Lupa PIN)
   bool _isVerifyingSecurityQuestion = false;
   String _savedQuestion = '';
-  String _savedAnswer = '';
   final _verifyAnswerCtrl = TextEditingController();
 
   @override
@@ -59,7 +58,6 @@ class _PinLockScreenState extends State<PinLockScreen> {
     setState(() {
       _savedQuestion = prefs.getString('app_pin_question') ??
           'Pertanyaan Pemulihan tidak diatur.';
-      _savedAnswer = prefs.getString('app_pin_answer') ?? '';
     });
   }
 

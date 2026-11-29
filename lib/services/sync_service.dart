@@ -122,16 +122,23 @@ class SyncService {
         // Jangan cermin jika akun bernama atau terindikasi Mandiri (tidak dipakai)
         if (name.toLowerCase().contains('mandiri')) continue;
 
+        // Cek apakah akun lokal sudah ada dan apakah saldo awalnya sudah dikunci
+        final existing = await db.query('accounts', where: 'id = ?', whereArgs: [id]);
+        final isLocked = existing.isNotEmpty && existing.first['opening_locked_at'] != null;
+
         // Tulis ke public.accounts Supabase jika belum ada atau berubah
         final accountData = <String, dynamic>{
           'id': id,
           'name': name,
           'kind': kind,
-          'opening_balance': openingBalance,
           'sort_order': sortOrder,
           'is_active': !isArchived,
           'updated_at': DateTime.now().toIso8601String(),
         };
+        // Jangan menimpa opening_balance bila akun sudah terkunci!
+        if (!isLocked) {
+          accountData['opening_balance'] = openingBalance;
+        }
 
         await client.from('accounts').upsert(accountData);
 
@@ -140,15 +147,16 @@ class SyncService {
           'id': id,
           'name': name,
           'kind': kind,
-          'opening_balance': openingBalance,
           'sort_order': sortOrder,
           'is_active': !isArchived ? 1 : 0,
           'is_synced': 1,
           'created_at': (pa['created_at'] as String?) ?? DateTime.now().toIso8601String(),
           'updated_at': DateTime.now().toIso8601String(),
         };
+        if (!isLocked) {
+          localData['opening_balance'] = openingBalance;
+        }
 
-        final existing = await db.query('accounts', where: 'id = ?', whereArgs: [id]);
         if (existing.isEmpty) {
           await db.insert('accounts', localData);
         } else {

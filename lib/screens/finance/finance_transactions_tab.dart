@@ -16,7 +16,6 @@ class FinanceTransactionsTab extends ConsumerStatefulWidget {
 
 class _FinanceTransactionsTabState
     extends ConsumerState<FinanceTransactionsTab> {
-  String? _filterPool;
   String? _filterActivity;
   String? _filterKind;
   String? _filterStatus;
@@ -29,7 +28,6 @@ class _FinanceTransactionsTabState
     final filter = TransactionFilter(
       startDate: DateTime(selectedMonth.year, selectedMonth.month, 1),
       endDate: DateTime(selectedMonth.year, selectedMonth.month + 1, 0),
-      pool: _filterPool,
       activity: _filterActivity,
       kind: _filterKind,
       status: _filterStatus,
@@ -48,25 +46,6 @@ class _FinanceTransactionsTabState
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(
               children: [
-                // Filter Kas
-                _buildFilterChip<String?>(
-                  label: _filterPool == null
-                      ? 'Kas: Semua'
-                      : 'Kas: ${_filterPool == 'utama' ? 'Utama' : 'Tambahan'}',
-                  isSelected: _filterPool != null,
-                  onSelected: () => _showFilterDialog(
-                    title: 'Pilih Kas',
-                    options: {
-                      'Semua': null,
-                      'Kas Utama': 'utama',
-                      'Kas Tambahan': 'tambahan'
-                    },
-                    current: _filterPool,
-                    onPick: (val) => setState(() => _filterPool = val),
-                  ),
-                ),
-                const SizedBox(width: 8),
-
                 // Filter Aktivitas
                 _buildFilterChip<String?>(
                   label: _filterActivity == null
@@ -129,15 +108,13 @@ class _FinanceTransactionsTabState
                 ),
 
                 // Reset Filters
-                if (_filterPool != null ||
-                    _filterActivity != null ||
+                if (_filterActivity != null ||
                     _filterKind != null ||
                     _filterStatus != null) ...[
                   const SizedBox(width: 8),
                   TextButton.icon(
                     onPressed: () {
                       setState(() {
-                        _filterPool = null;
                         _filterActivity = null;
                         _filterKind = null;
                         _filterStatus = null;
@@ -353,7 +330,7 @@ class _FinanceTransactionsTabState
 
     String subtitleText;
     if (isTransfer) {
-      subtitleText = '$accName (${tx.pool}) → $toAccName (${tx.toPool})';
+      subtitleText = '$accName → $toAccName';
     } else {
       final act = tx.activity == 'kanvasing'
           ? 'Kanvasing'
@@ -361,7 +338,7 @@ class _FinanceTransactionsTabState
               ? 'Ojol'
               : (tx.activity == 'kendaraan' ? 'Kendaraan' : 'Pribadi'));
       final cat = tx.category != null ? ' · ${tx.category}' : '';
-      subtitleText = '$accName (${tx.pool}) · $act$cat';
+      subtitleText = '$accName · $act$cat';
     }
 
     return Dismissible(
