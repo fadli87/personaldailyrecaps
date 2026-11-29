@@ -5,6 +5,8 @@ import '../models/ledger_transaction.dart';
 import '../models/service_record.dart';
 import '../models/vehicle.dart';
 import '../models/vehicle_log.dart';
+import '../models/goal.dart';
+import '../services/goal_service.dart';
 import '../services/finance_report_service.dart';
 import '../services/ledger_service.dart';
 
@@ -188,4 +190,14 @@ final transactionsProvider =
     status: filter.status,
     vehicleId: filter.vehicleId,
   );
+});
+
+// Goals (Target Pribadi)
+final goalServiceProvider = Provider<GoalService>((ref) {
+  return GoalService();
+});
+
+final goalsProvider = FutureProvider<List<Goal>>((ref) async {
+  final service = ref.watch(goalServiceProvider);
+  return service.getGoals();
 });

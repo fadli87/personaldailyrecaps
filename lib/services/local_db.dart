@@ -124,7 +124,10 @@ class LocalDb {
     final dbPath = join(docsDir.path, 'sf_daily_recap.db');
     return await openDatabase(
       dbPath,
-      version: 12,
+      version: 14,
+      onOpen: (db) async {
+        await _ensureDefensiveSchema(db);
+      },
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE daily_recap (
@@ -446,6 +449,170 @@ class LocalDb {
         await _createSummaryView(db);
       },
     );
+  }
+
+  static Future<void> _ensureDefensiveSchema(Database db) async {
+    // 1. Kolom baru di accounts & transactions
+    await _addColumnIfMissing(db, 'accounts', 'wallet_key', 'TEXT');
+    await _addColumnIfMissing(db, 'accounts', 'opening_date', 'TEXT');
+    await _addColumnIfMissing(db, 'accounts', 'opening_locked_at', 'TEXT');
+    await _addColumnIfMissing(db, 'transactions', 'source_type', 'TEXT');
+    await _addColumnIfMissing(db, 'transactions', 'source_id', 'TEXT');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_transactions_source ON transactions(source_type, source_id)');
+
+    // 2. View v_account_balance
+    await db.execute('DROP VIEW IF EXISTS v_account_balance');
+    await db.execute('''
+      CREATE VIEW v_account_balance AS
+      WITH mv AS (
+        SELECT t.account_id AS acc, CASE t.kind WHEN 'income' THEN t.amount ELSE -t.amount END AS delta
+          FROM transactions t
+          JOIN accounts a ON a.id = t.account_id
+          WHERE t.deleted_at IS NULL AND t.status = 'cleared'
+            AND t.tanggal >= COALESCE(a.opening_date, '1970-01-01')
+        UNION ALL
+        SELECT t.to_account_id AS acc, t.amount AS delta
+          FROM transactions t
+          JOIN accounts a ON a.id = t.to_account_id
+          WHERE t.deleted_at IS NULL AND t.status = 'cleared' AND t.kind = 'transfer'
+            AND t.tanggal >= COALESCE(a.opening_date, '1970-01-01')
+      )
+      SELECT a.id AS account_id, a.name, a.kind, a.wallet_key, a.opening_balance,
+             a.opening_date, a.opening_locked_at,
+             a.opening_balance + COALESCE(SUM(mv.delta), 0) AS balance
+      FROM accounts a
+      LEFT JOIN mv ON mv.acc = a.id
+      WHERE a.deleted_at IS NULL
+      GROUP BY a.id
+    ''');
+
+    // 3. Tabel PF Goals & Debts & Valuations
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS asset_valuations (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        date TEXT NOT NULL,
+        value INTEGER NOT NULL DEFAULT 0,
+        quantity REAL,
+        unit_price INTEGER,
+        note TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT,
+        is_synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS goals (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        target_amount INTEGER,
+        target_months INTEGER,
+        target_quantity REAL,
+        start_amount INTEGER NOT NULL DEFAULT 0,
+        start_date TEXT NOT NULL,
+        target_date TEXT,
+        icon TEXT,
+        color TEXT,
+        show_on_home INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        achieved_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT,
+        is_synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS goal_accounts (
+        id TEXT PRIMARY KEY,
+        goal_id TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS debts (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        creditor TEXT,
+        total_owed INTEGER NOT NULL,
+        installment_amount INTEGER,
+        tenor_months INTEGER,
+        due_day INTEGER,
+        interest_note TEXT,
+        start_date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        note TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT,
+        is_synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS debt_entries (
+        id TEXT PRIMARY KEY,
+        debt_id TEXT NOT NULL,
+        entry_type TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        direction INTEGER NOT NULL DEFAULT 1,
+        entry_date TEXT NOT NULL,
+        transaction_id TEXT,
+        note TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT,
+        is_synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+
+    await _seedDefaultWalletsIfEmpty(db);
+    await _seedDefaultGoalIfEmpty(db);
+  }
+
+  static Future<void> _seedDefaultGoalIfEmpty(Database db) async {
+    final existing = await db.query('goals', where: 'deleted_at IS NULL');
+    if (existing.isEmpty) {
+      final now = DateTime.now().toIso8601String();
+      const goalId = 'goal_cb150r_default';
+      await db.insert('goals', {
+        'id': goalId,
+        'name': 'Ambil Motor CB150R',
+        'type': 'savings',
+        'target_amount': 5000000,
+        'start_amount': 0,
+        'start_date': now.split('T').first,
+        'target_date': '2027-02-28',
+        'icon': 'motorcycle',
+        'color': '#059669',
+        'show_on_home': 1,
+        'status': 'active',
+        'created_at': now,
+        'updated_at': now,
+        'is_synced': 0,
+      });
+
+      final accounts = await db.query('accounts', where: 'deleted_at IS NULL');
+      for (final a in accounts) {
+        final accId = a['id'] as String;
+        final wKey = a['wallet_key'] as String?;
+        if (wKey == 'bca_utama' || wKey == 'cash' || wKey == 'bca_cadangan') {
+          await db.insert('goal_accounts', {
+            'id': '${goalId}_$accId',
+            'goal_id': goalId,
+            'account_id': accId,
+            'created_at': now,
+          });
+        }
+      }
+    }
   }
 
   static Future<void> _createSummaryView(Database db) async {

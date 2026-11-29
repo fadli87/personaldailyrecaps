@@ -8,6 +8,7 @@ import '../models/fuel_filling.dart';
 import '../services/sync_service.dart';
 import '../services/ledger_service.dart';
 import '../screens/fuel_filling_sheet.dart';
+import 'finance/goal_list_screen.dart';
 import '../providers/finance_providers.dart';
 import 'home_screen.dart' show currency;
 
@@ -77,6 +78,8 @@ class DashboardScreen extends ConsumerWidget {
                           _buildAccountBalances(context, null, ref),
                           const SizedBox(height: 24),
                           _buildFinanceAndServiceQuickCards(context, ref),
+                          const SizedBox(height: 24),
+                          _buildGoalDashboardCard(context, ref),
                           const SizedBox(height: 48),
                           Center(
                             child: Column(
@@ -162,6 +165,8 @@ class DashboardScreen extends ConsumerWidget {
 
                         // --- SECTION 1C: KARTU KAS & REMINDER SERVIS MOTOR ---
                         _buildFinanceAndServiceQuickCards(context, ref),
+                        const SizedBox(height: 24),
+                        _buildGoalDashboardCard(context, ref),
                         const SizedBox(height: 24),
 
                         // --- SECTION 2: VEHICLE TELEMETRY CARD (MODERN GLASSMORPHISM EFFECT) ---
@@ -2274,6 +2279,106 @@ class DashboardScreen extends ConsumerWidget {
             const SizedBox(width: 16),
             Expanded(child: serviceCard),
           ],
+        );
+      },
+    );
+  }
+
+  Widget _buildGoalDashboardCard(BuildContext context, WidgetRef ref) {
+    final goalsAsync = ref.watch(goalsProvider);
+
+    return goalsAsync.when(
+      loading: () => const SizedBox.shrink(),
+      error: (_, __) => const SizedBox.shrink(),
+      data: (goals) {
+        if (goals.isEmpty) return const SizedBox.shrink();
+        final g = goals.firstWhere(
+          (item) => item.showOnHome && item.status == 'active',
+          orElse: () => goals.first,
+        );
+
+        final target = g.targetAmount ?? 0;
+        final current = g.currentAmount;
+        final progress = target > 0 ? (current / target).clamp(0.0, 1.0) : 0.0;
+        final percent = (progress * 100).toStringAsFixed(1);
+        final isDone = current >= target && target > 0;
+
+        return Card(
+          elevation: 2,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const GoalListScreen()),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            isDone ? Icons.check_circle : Icons.flag,
+                            color: isDone ? const Color(0xFF16A34A) : const Color(0xFF2E7D32),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Target: ${g.name}',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        children: [
+                          Text(
+                            '$percent%',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                              color: isDone ? const Color(0xFF16A34A) : const Color(0xFF2E7D32),
+                            ),
+                          ),
+                          const Icon(Icons.chevron_right, size: 18, color: Colors.grey),
+                        ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      minHeight: 8,
+                      backgroundColor: Colors.grey.shade200,
+                      color: isDone ? const Color(0xFF16A34A) : const Color(0xFF2E7D32),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Terkumpul: ${currency.format(current)}',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF2E7D32)),
+                      ),
+                      Text(
+                        'Target: ${currency.format(target)}',
+                        style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
         );
       },
     );

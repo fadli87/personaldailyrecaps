@@ -68,4 +68,29 @@ class GoalService {
 
     Future.microtask(() => SyncService.sync());
   }
+
+  Future<void> softDeleteGoal(String id) async {
+    final db = await LocalDb.instance.database;
+    final now = DateTime.now().toIso8601String();
+
+    await db.transaction((txn) async {
+      await txn.update(
+        'goals',
+        {
+          'deleted_at': now,
+          'updated_at': now,
+          'is_synced': 0,
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+
+      await txn.insert('pending_deletions', {
+        'table_name': 'goals',
+        'record_id': id,
+      });
+    });
+
+    Future.microtask(() => SyncService.sync());
+  }
 }

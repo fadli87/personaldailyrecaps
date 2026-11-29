@@ -7,6 +7,7 @@ import 'finance_transactions_tab.dart';
 import 'finance_accounts_tab.dart';
 import 'finance_vehicles_tab.dart';
 import 'debt_dashboard_screen.dart';
+import 'goal_list_screen.dart';
 import 'transaction_form_sheet.dart';
 import 'account_form_sheet.dart';
 
@@ -113,21 +114,42 @@ class _FinanceHomeScreenState extends ConsumerState<FinanceHomeScreen>
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     const Text('Keuangan & Ledger', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF0F172A))),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: const Color(0xFF1E293B),
-                        side: const BorderSide(color: Color(0xFFCBD5E1)),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      icon: const Icon(Icons.shield_outlined, size: 16, color: Colors.indigo),
-                      label: const Text('Hutang', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (_) => const DebtDashboardScreen()),
-                        );
-                      },
+                    Row(
+                      children: [
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF1E293B),
+                            side: const BorderSide(color: Color(0xFFCBD5E1)),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: const Icon(Icons.flag_outlined, size: 16, color: Color(0xFF2E7D32)),
+                          label: const Text('Target', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          onPressed: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (_) => const GoalListScreen()),
+                            );
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF1E293B),
+                            side: const BorderSide(color: Color(0xFFCBD5E1)),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: const Icon(Icons.shield_outlined, size: 16, color: Colors.indigo),
+                          label: const Text('Hutang', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          onPressed: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (_) => const DebtDashboardScreen()),
+                            );
+                          },
+                        ),
+                      ],
                     ),
                   ],
                 ),
