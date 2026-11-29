@@ -48,6 +48,71 @@ class LocalDb {
     }
   }
 
+  static Future<void> _seedDefaultWalletsIfEmpty(Database db) async {
+    final now = DateTime.now().toIso8601String();
+    final defaultWallets = [
+      {'key': 'cash', 'name': 'Tunai', 'kind': 'cash', 'order': 1},
+      {'key': 'bca_utama', 'name': 'BCA Utama', 'kind': 'bank', 'order': 2},
+      {'key': 'bca_cadangan', 'name': 'BCA Cadangan', 'kind': 'bank', 'order': 3},
+      {'key': 'shopeefood', 'name': 'ShopeeFood (ShopeePay)', 'kind': 'ewallet', 'order': 4},
+      {'key': 'grab_kredit', 'name': 'Grab Kredit', 'kind': 'ewallet', 'order': 5},
+      {'key': 'grab_tunai', 'name': 'Grab Tunai', 'kind': 'ewallet', 'order': 6},
+      {'key': 'grab_ovo', 'name': 'Grab OVO (OVO)', 'kind': 'ewallet', 'order': 7},
+    ];
+
+    for (final w in defaultWallets) {
+      final key = w['key'] as String;
+      // Periksa apakah sudah ada akun dengan wallet_key ini
+      final existingKey = await db.query(
+        'accounts',
+        where: 'wallet_key = ? AND deleted_at IS NULL',
+        whereArgs: [key],
+      );
+      if (existingKey.isNotEmpty) continue;
+
+      // Coba match akun lama berdasarkan nama yang cocok untuk pasang wallet_key
+      final existingName = await db.query(
+        'accounts',
+        where: 'deleted_at IS NULL AND (wallet_key IS NULL OR wallet_key = "")',
+      );
+      String? matchedId;
+      for (final acc in existingName) {
+        final n = (acc['name'] as String).toLowerCase();
+        if (key == 'cash' && (n == 'tunai' || n == 'cash' || n.contains('tunai (cash)')) && !n.contains('grab')) {
+          matchedId = acc['id'] as String;
+          break;
+        } else if (key == 'bca_utama' && n.contains('bca') && !n.contains('cadangan')) {
+          matchedId = acc['id'] as String;
+          break;
+        } else if (key == 'bca_cadangan' && n.contains('bca') && n.contains('cadangan')) {
+          matchedId = acc['id'] as String;
+          break;
+        } else if (key == 'shopeefood' && (n.contains('shopee') || n.contains('spay'))) {
+          matchedId = acc['id'] as String;
+          break;
+        } else if (key == 'grab_kredit' && n.contains('grab kredit')) {
+          matchedId = acc['id'] as String;
+          break;
+        } else if (key == 'grab_tunai' && n.contains('grab tunai')) {
+          matchedId = acc['id'] as String;
+          break;
+        } else if (key == 'grab_ovo' && (n.contains('ovo') || n.contains('grab ovo'))) {
+          matchedId = acc['id'] as String;
+          break;
+        }
+      }
+
+      if (matchedId != null) {
+        await db.update(
+          'accounts',
+          {'wallet_key': key, 'updated_at': now, 'is_synced': 0},
+          where: 'id = ?',
+          whereArgs: [matchedId],
+        );
+      }
+    }
+  }
+
   Future<Database> get database async {
     if (_db != null) return _db!;
     _db = await _init();
@@ -59,7 +124,7 @@ class LocalDb {
     final dbPath = join(docsDir.path, 'sf_daily_recap.db');
     return await openDatabase(
       dbPath,
-      version: 11,
+      version: 12,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE daily_recap (
@@ -250,6 +315,119 @@ class LocalDb {
           for (final s in ledgerSchemaStatements) {
             await db.execute(s);
           }
+        }
+
+        if (oldVersion < 12) {
+          await _addColumnIfMissing(db, 'accounts', 'wallet_key', 'TEXT');
+          await _addColumnIfMissing(db, 'accounts', 'opening_date', 'TEXT');
+          await _addColumnIfMissing(db, 'accounts', 'opening_locked_at', 'TEXT');
+          // Re-create v_account_balance view to include wallet_key
+          await db.execute('DROP VIEW IF EXISTS v_account_balance');
+          await db.execute('''
+            CREATE VIEW v_account_balance AS
+            WITH mv AS (
+              SELECT account_id AS acc, CASE kind WHEN 'income' THEN amount ELSE -amount END AS delta
+                FROM transactions WHERE deleted_at IS NULL AND status = 'cleared'
+              UNION ALL
+              SELECT to_account_id, amount
+                FROM transactions WHERE deleted_at IS NULL AND status = 'cleared' AND kind = 'transfer'
+            )
+            SELECT a.id AS account_id, a.name, a.kind, a.wallet_key, a.opening_balance,
+                   a.opening_balance + COALESCE(SUM(mv.delta), 0) AS balance
+            FROM accounts a
+            LEFT JOIN mv ON mv.acc = a.id
+            WHERE a.deleted_at IS NULL
+            GROUP BY a.id
+          ''');
+          // Seed/backfill akun standar ojol jika belum ada wallet_key
+          await _seedDefaultWalletsIfEmpty(db);
+
+          // Tabel PF Goals & Debts & Valuations
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS asset_valuations (
+              id TEXT PRIMARY KEY,
+              account_id TEXT NOT NULL,
+              date TEXT NOT NULL,
+              value INTEGER NOT NULL DEFAULT 0,
+              quantity REAL,
+              unit_price INTEGER,
+              note TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              deleted_at TEXT,
+              is_synced INTEGER NOT NULL DEFAULT 0
+            )
+          ''');
+
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS goals (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              type TEXT NOT NULL,
+              target_amount INTEGER,
+              target_months INTEGER,
+              target_quantity REAL,
+              start_amount INTEGER NOT NULL DEFAULT 0,
+              start_date TEXT NOT NULL,
+              target_date TEXT,
+              icon TEXT,
+              color TEXT,
+              show_on_home INTEGER NOT NULL DEFAULT 0,
+              status TEXT NOT NULL DEFAULT 'active',
+              achieved_at TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              deleted_at TEXT,
+              is_synced INTEGER NOT NULL DEFAULT 0
+            )
+          ''');
+
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS goal_accounts (
+              id TEXT PRIMARY KEY,
+              goal_id TEXT NOT NULL,
+              account_id TEXT NOT NULL,
+              created_at TEXT NOT NULL
+            )
+          ''');
+
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS debts (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              kind TEXT NOT NULL,
+              creditor TEXT,
+              total_owed INTEGER NOT NULL,
+              installment_amount INTEGER,
+              tenor_months INTEGER,
+              due_day INTEGER,
+              interest_note TEXT,
+              start_date TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'active',
+              note TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              deleted_at TEXT,
+              is_synced INTEGER NOT NULL DEFAULT 0
+            )
+          ''');
+
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS debt_entries (
+              id TEXT PRIMARY KEY,
+              debt_id TEXT NOT NULL,
+              entry_type TEXT NOT NULL,
+              amount INTEGER NOT NULL,
+              direction INTEGER NOT NULL DEFAULT 1,
+              entry_date TEXT NOT NULL,
+              transaction_id TEXT,
+              note TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              deleted_at TEXT,
+              is_synced INTEGER NOT NULL DEFAULT 0
+            )
+          ''');
         }
 
         // Selalu re-create view di onUpgrade untuk memastikan rumus terbaru terpakai

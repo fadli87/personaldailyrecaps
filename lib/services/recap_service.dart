@@ -6,6 +6,7 @@ import '../models/daily_order.dart';
 import '../models/petty_cash_item.dart';
 import '../models/saldo_mutation.dart';
 import '../models/fuel_filling.dart';
+import '../models/wallet_keys.dart';
 import 'local_db.dart';
 import 'sync_service.dart';
 
@@ -251,50 +252,57 @@ class RecapService {
         ? (recapRows.first['tanggal'] as String)
         : DateTime.now().toIso8601String().split('T').first;
 
-    // 2. Cari akun dompet yang sesuai di tabel accounts
-    // Aturan mapping:
-    // - shopeefood -> dompet yang mengandung 'shopee'
-    // - grab_ovo -> dompet yang mengandung 'ovo'
-    // - bca -> dompet yang mengandung 'bca'
-    // - grab_kredit -> dompet yang mengandung 'grab kredit' / 'grab'
-    // - cash / grab_tunai -> dompet yang mengandung 'tunai' / 'cash'
-    final accounts = await db.query('accounts', where: 'is_active = 1');
+    // 2. Cari akun dompet yang sesuai di tabel accounts berdasarkan wallet_key eksak
+    final targetWalletKey = WalletKeys.mapOrderWalletTypeToKey(order.walletType);
+    if (targetWalletKey == null) {
+      throw StateError('Tipe dompet "${order.walletType}" tidak dikenali.');
+    }
+
+    final accounts = await db.query(
+      'accounts',
+      where: 'wallet_key = ? AND is_active = 1 AND deleted_at IS NULL',
+      whereArgs: [targetWalletKey],
+      limit: 1,
+    );
+
     String? matchedAccountId;
-
-    final targetWallet = order.walletType.toLowerCase();
-    for (final acc in accounts) {
-      final accName = (acc['name'] as String).toLowerCase();
-      final accId = acc['id'] as String;
-
-      if (targetWallet == 'shopeefood' &&
-          (accName.contains('shopee') || accName.contains('spay'))) {
-        matchedAccountId = accId;
-        break;
-      } else if (targetWallet == 'grab_ovo' && accName.contains('ovo')) {
-        matchedAccountId = accId;
-        break;
-      } else if (targetWallet == 'bca' && accName.contains('bca')) {
-        matchedAccountId = accId;
-        break;
-      } else if (targetWallet == 'grab_kredit' && accName.contains('grab kredit')) {
-        matchedAccountId = accId;
-        break;
-      } else if (targetWallet == 'grab_tunai' && accName.contains('grab tunai')) {
-        matchedAccountId = accId;
-        break;
-      } else if (targetWallet == 'cash' &&
-          (accName == 'tunai' || accName == 'cash' || accName.contains('kas tunai') || accName.contains('dompet tunai'))) {
-        matchedAccountId = accId;
-        break;
+    if (accounts.isNotEmpty) {
+      matchedAccountId = accounts.first['id'] as String;
+    } else {
+      // Fallback transisi jika wallet_key belum diset di db:
+      final allAccounts = await db.query(
+        'accounts',
+        where: 'is_active = 1 AND deleted_at IS NULL',
+      );
+      for (final acc in allAccounts) {
+        final accName = (acc['name'] as String).toLowerCase();
+        final accId = acc['id'] as String;
+        if (targetWalletKey == WalletKeys.shopeefood && (accName.contains('shopee') || accName.contains('spay'))) {
+          matchedAccountId = accId;
+          break;
+        } else if (targetWalletKey == WalletKeys.grabOvo && accName.contains('ovo')) {
+          matchedAccountId = accId;
+          break;
+        } else if (targetWalletKey == WalletKeys.bcaUtama && accName.contains('bca') && !accName.contains('cadangan')) {
+          matchedAccountId = accId;
+          break;
+        } else if (targetWalletKey == WalletKeys.grabKredit && accName.contains('grab kredit')) {
+          matchedAccountId = accId;
+          break;
+        } else if (targetWalletKey == WalletKeys.grabTunai && accName.contains('grab tunai')) {
+          matchedAccountId = accId;
+          break;
+        } else if (targetWalletKey == WalletKeys.cash && (accName == 'tunai' || accName == 'cash' || accName.contains('kas tunai'))) {
+          matchedAccountId = accId;
+          break;
+        }
       }
     }
 
-    // Jika tidak ditemukan mapping spesifik, gunakan akun pertama yang aktif
-    if (matchedAccountId == null && accounts.isNotEmpty) {
-      matchedAccountId = accounts.first['id'] as String;
+    // TIDAK BOLEH fallback ke accounts.first!
+    if (matchedAccountId == null) {
+      throw StateError('Dompet untuk "${WalletKeys.defaultName(targetWalletKey)}" belum dibuat di daftar Akun. Silakan buat dompet tersebut terlebih dahulu.');
     }
-
-    if (matchedAccountId == null) return; // Belum ada akun cermin sama sekali
 
     // Hapus transaksi lama yang terkait dengan order ini jika sebelumnya sudah ada
     await db.delete(

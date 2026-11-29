@@ -14,6 +14,7 @@ import '../services/local_db.dart';
 import '../services/sync_service.dart';
 import 'pin_lock_screen.dart';
 import 'login_screen.dart';
+import 'finance/setup_opening_balance_screen.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
@@ -344,6 +345,26 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       contentPadding: EdgeInsets.zero,
                     ),
                   ],
+                  const Divider(height: 16),
+                  ListTile(
+                    leading: const Icon(Icons.account_balance_wallet_outlined,
+                        color: Color(0xFF2E7D32)),
+                    title: const Text(
+                      'Setup Saldo Awal Dompet',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                        'Isi dan kunci saldo awal akun sebagai satu sumber kebenaran.'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => const SetupOpeningBalanceScreen()),
+                      );
+                    },
+                    contentPadding: EdgeInsets.zero,
+                  ),
                 ],
               ),
             ),

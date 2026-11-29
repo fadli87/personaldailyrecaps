@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/daily_order.dart';
+import '../models/wallet_keys.dart';
 import '../services/local_db.dart';
 
 class OrderFormSheet extends StatefulWidget {
@@ -199,41 +200,60 @@ class _OrderFormSheetState extends State<OrderFormSheet> {
       }
     }
 
-    // Validasi keberadaan dompet di buku kas (accounts) sebelum simpan
+    // Validasi keberadaan dompet di buku kas (accounts) sebelum simpan berdasarkan wallet_key
     final db = await LocalDb.instance.database;
-    final accounts = await db.query('accounts', where: 'is_active = 1');
+    final targetWalletKey = WalletKeys.mapOrderWalletTypeToKey(_walletTypeSelected);
     bool hasMatchingWallet = false;
-    final targetWallet = _walletTypeSelected.toLowerCase();
 
-    for (final acc in accounts) {
-      final accName = (acc['name'] as String).toLowerCase();
-      if (targetWallet == 'shopeefood' && (accName.contains('shopee') || accName.contains('spay'))) {
+    if (targetWalletKey != null) {
+      final matchedRows = await db.query(
+        'accounts',
+        where: 'wallet_key = ? AND is_active = 1 AND deleted_at IS NULL',
+        whereArgs: [targetWalletKey],
+      );
+      if (matchedRows.isNotEmpty) {
         hasMatchingWallet = true;
-        break;
-      } else if (targetWallet == 'grab_ovo' && accName.contains('ovo')) {
-        hasMatchingWallet = true;
-        break;
-      } else if (targetWallet == 'bca' && accName.contains('bca')) {
-        hasMatchingWallet = true;
-        break;
-      } else if (targetWallet == 'grab_kredit' && accName.contains('grab kredit')) {
-        hasMatchingWallet = true;
-        break;
-      } else if (targetWallet == 'grab_tunai' && accName.contains('grab tunai')) {
-        hasMatchingWallet = true;
-        break;
-      } else if (targetWallet == 'cash' && (accName == 'tunai' || accName == 'cash' || accName.contains('kas tunai') || accName.contains('dompet tunai'))) {
-        hasMatchingWallet = true;
-        break;
       }
     }
 
-    if (!hasMatchingWallet && accounts.isNotEmpty) {
+    if (!hasMatchingWallet) {
+      // Fallback cek nama bila belum ter-backfill
+      final accounts = await db.query(
+        'accounts',
+        where: 'is_active = 1 AND deleted_at IS NULL',
+      );
+      final targetWallet = _walletTypeSelected.toLowerCase();
+      for (final acc in accounts) {
+        final accName = (acc['name'] as String).toLowerCase();
+        if (targetWallet == 'shopeefood' && (accName.contains('shopee') || accName.contains('spay'))) {
+          hasMatchingWallet = true;
+          break;
+        } else if (targetWallet == 'grab_ovo' && accName.contains('ovo')) {
+          hasMatchingWallet = true;
+          break;
+        } else if (targetWallet == 'bca' && accName.contains('bca') && !accName.contains('cadangan')) {
+          hasMatchingWallet = true;
+          break;
+        } else if (targetWallet == 'grab_kredit' && accName.contains('grab kredit')) {
+          hasMatchingWallet = true;
+          break;
+        } else if (targetWallet == 'grab_tunai' && accName.contains('grab tunai')) {
+          hasMatchingWallet = true;
+          break;
+        } else if (targetWallet == 'cash' && (accName == 'tunai' || accName == 'cash' || accName.contains('kas tunai'))) {
+          hasMatchingWallet = true;
+          break;
+        }
+      }
+    }
+
+    if (!hasMatchingWallet) {
       if (!mounted) return;
+      final walletName = targetWalletKey != null ? WalletKeys.defaultName(targetWalletKey) : _walletTypeSelected;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Dompet untuk "$_walletTypeSelected" belum terdaftar di Personal Finance! Tambahkan dompet tersebut di Personal Finance terlebih dahulu.',
+            'Dompet untuk "$walletName" belum terdaftar di Akun! Tambahkan dompet tersebut di Pengaturan Akun terlebih dahulu.',
           ),
           backgroundColor: Colors.red,
         ),

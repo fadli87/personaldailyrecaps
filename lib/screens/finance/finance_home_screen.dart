@@ -6,6 +6,7 @@ import 'finance_summary_tab.dart';
 import 'finance_transactions_tab.dart';
 import 'finance_accounts_tab.dart';
 import 'finance_vehicles_tab.dart';
+import 'debt_dashboard_screen.dart';
 import 'transaction_form_sheet.dart';
 import 'account_form_sheet.dart';
 
@@ -107,7 +108,35 @@ class _FinanceHomeScreenState extends ConsumerState<FinanceHomeScreen>
             SliverToBoxAdapter(
               child: Container(
                 color: Colors.white,
-                padding: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Keuangan & Ledger', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF0F172A))),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF1E293B),
+                        side: const BorderSide(color: Color(0xFFCBD5E1)),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(Icons.shield_outlined, size: 16, color: Colors.indigo),
+                      label: const Text('Hutang', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => const DebtDashboardScreen()),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: Container(
+                color: Colors.white,
+                padding: const EdgeInsets.only(top: 0),
                 child: TabBar(
                   controller: _tabController,
                   isScrollable: false,

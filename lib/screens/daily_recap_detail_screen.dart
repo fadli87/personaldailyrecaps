@@ -557,18 +557,38 @@ class _DailyRecapDetailScreenState
                 padding: const EdgeInsets.all(12),
                 child: Column(
                   children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: Colors.blue.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.lock_clock, size: 16, color: Colors.blue),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Saldo awal terisi otomatis dari buku kas/ledger awal hari.',
+                              style: TextStyle(fontSize: 11, color: Colors.blue, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                     Row(
                       children: [
                         Expanded(
                           child: _numField(
                               'Cash Fisik Awal', _cashAwalCtrl,
-                              enabled: !isClosed),
+                              enabled: false),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: _numField(
                               'ShopeeFood Awal', _saldoAwalAppCtrl,
-                              enabled: !isClosed),
+                              enabled: false),
                         ),
                       ],
                     ),
@@ -578,13 +598,13 @@ class _DailyRecapDetailScreenState
                         Expanded(
                           child: _numField(
                               'Grab Kredit Awal', _saldoAwalGrabKreditCtrl,
-                              enabled: !isClosed),
+                              enabled: false),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: _numField(
                               'Grab Tunai Awal (Driver)', _saldoAwalGrabTunaiCtrl,
-                              enabled: !isClosed),
+                              enabled: false),
                         ),
                       ],
                     ),
@@ -594,19 +614,15 @@ class _DailyRecapDetailScreenState
                         Expanded(
                           child: _numField(
                               'Grab OVO Awal', _saldoAwalGrabOvoCtrl,
-                              enabled: !isClosed),
+                              enabled: false),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
-                          child: _numField(
-                              'Mandiri Awal', _saldoAwalMandiriCtrl,
-                              enabled: !isClosed),
+                          child: _numField('BCA Utama Awal', _saldoAwalBcaCtrl,
+                              enabled: false),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
-                    _numField('BCA Utama Awal', _saldoAwalBcaCtrl,
-                        enabled: !isClosed),
                   ],
                 ),
               ),

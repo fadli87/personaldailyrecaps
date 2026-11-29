@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/security_service.dart';
 import 'home_screen.dart';
 
 enum PinMode { setup, verify, normalLock }
@@ -97,8 +98,7 @@ class _PinLockScreenState extends State<PinLockScreen> {
   }
 
   Future<void> _verifyInput() async {
-    final prefs = await SharedPreferences.getInstance();
-    final savedPin = prefs.getString('app_pin') ?? '';
+    final isValid = await SecurityService.verifyPin(_inputPin);
 
     switch (_currentMode) {
       case PinMode.setup:
@@ -128,7 +128,7 @@ class _PinLockScreenState extends State<PinLockScreen> {
         break;
 
       case PinMode.verify:
-        if (_inputPin == savedPin) {
+        if (isValid) {
           if (mounted) Navigator.pop(context, true);
         } else {
           setState(() {
@@ -139,7 +139,7 @@ class _PinLockScreenState extends State<PinLockScreen> {
         break;
 
       case PinMode.normalLock:
-        if (_inputPin == savedPin) {
+        if (isValid) {
           if (mounted) {
             if (widget.isInitialLaunch) {
               Navigator.pushReplacement(
@@ -174,11 +174,11 @@ class _PinLockScreenState extends State<PinLockScreen> {
       return;
     }
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('app_pin', _tempPin);
-    await prefs.setString('app_pin_question', question);
-    await prefs.setString('app_pin_answer', answer);
-    await prefs.setBool('pin_lock_enabled', true);
+    await SecurityService.savePin(
+      _tempPin,
+      question: question,
+      answer: answer,
+    );
 
     if (mounted) {
       if (widget.isInitialLaunch) {
@@ -193,9 +193,10 @@ class _PinLockScreenState extends State<PinLockScreen> {
     }
   }
 
-  void _verifyRecoveryAnswer() {
+  Future<void> _verifyRecoveryAnswer() async {
     final inputAnswer = _verifyAnswerCtrl.text.trim();
-    if (inputAnswer.toLowerCase() == _savedAnswer.toLowerCase()) {
+    final isCorrect = await SecurityService.verifyRecoveryAnswer(inputAnswer);
+    if (isCorrect) {
       // Jawaban benar! Alihkan ke setup PIN baru secara dinamis
       setState(() {
         _isVerifyingSecurityQuestion = false;

@@ -2,6 +2,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../logic/ledger_math.dart';
 import '../models/account.dart';
+import '../models/wallet_keys.dart';
 import '../models/fuel_filling.dart';
 import '../models/ledger_transaction.dart';
 import '../models/service_item.dart';
@@ -15,6 +16,7 @@ class AccountBalanceInfo {
   final String accountId;
   final String name;
   final String kind;
+  final String? walletKey;
   final int openingBalance;
   final int balance;
 
@@ -22,6 +24,7 @@ class AccountBalanceInfo {
     required this.accountId,
     required this.name,
     required this.kind,
+    this.walletKey,
     required this.openingBalance,
     required this.balance,
   });
@@ -32,6 +35,7 @@ class AccountBalanceInfo {
       accountId: map['account_id'] as String,
       name: map['name'] as String,
       kind: map['kind'] as String,
+      walletKey: map['wallet_key'] as String?,
       openingBalance: i(map['opening_balance']),
       balance: i(map['balance']),
     );
@@ -89,6 +93,15 @@ class LedgerService {
       where: 'id = ?',
       whereArgs: [account.id],
     );
+
+    // Jika rekening sudah dikunci saldo awalnya, cegah perubahan opening_balance
+    if (existing.isNotEmpty) {
+      final oldAcc = Account.fromMap(existing.first);
+      if (oldAcc.isOpeningLocked && oldAcc.openingBalance != account.openingBalance) {
+        throw StateError('Saldo awal untuk "${oldAcc.name}" sudah dikunci dan tidak dapat diubah lagi. Gunakan fitur Penyesuaian Saldo.');
+      }
+    }
+
     final now = DateTime.now();
     final data = account.toMap()
       ..['updated_at'] = now.toIso8601String()
@@ -104,6 +117,34 @@ class LedgerService {
         whereArgs: [account.id],
       );
     }
+    Future.microtask(() => SyncService.sync());
+  }
+
+  Future<void> lockOpeningBalances(Map<String, int> openingBalances, DateTime openingDate) async {
+    final db = await LocalDb.instance.database;
+    final nowStr = DateTime.now().toIso8601String();
+    final dateStr = openingDate.toIso8601String().split('T').first;
+
+    await db.transaction((txn) async {
+      for (final entry in openingBalances.entries) {
+        final accId = entry.key;
+        final balance = entry.value;
+
+        await txn.update(
+          'accounts',
+          {
+            'opening_balance': balance,
+            'opening_date': dateStr,
+            'opening_locked_at': nowStr,
+            'updated_at': nowStr,
+            'is_synced': 0,
+          },
+          where: 'id = ?',
+          whereArgs: [accId],
+        );
+      }
+    });
+
     Future.microtask(() => SyncService.sync());
   }
 
@@ -155,19 +196,22 @@ class LedgerService {
     return rows.map((r) => AccountBalanceInfo.fromMap(r)).toList();
   }
 
-  /// Mengambil saldo dompet fisik Tunai/Cash
-  /// PERINGATAN KERAS: 'Grab Tunai' adalah dompet driver (e-wallet), BUKAN Tunai Cash Fisik!
+  /// Mengambil saldo dompet fisik Tunai/Cash berdasarkan wallet_key = 'cash'
+  /// DILARANG menggunakan pencocokan substring nama agar tidak tertukar dengan Grab Tunai.
   Future<int> getCashWalletBalance() async {
     final balances = await getAccountBalances();
     for (final b in balances) {
+      if (b.walletKey == WalletKeys.cash) {
+        return b.balance;
+      }
+    }
+    // Fallback jika wallet_key belum diset (misal migrasi bertahap):
+    // Hanya cari yang kind == 'cash' dan namanya murni 'tunai'/'cash' tanpa kata 'grab'
+    for (final b in balances) {
       final name = b.name.toLowerCase().trim();
       final kind = b.kind.toLowerCase().trim();
-      // JANGAN PERNAH mengambil Grab Tunai sebagai Cash Fisik
-      if (name.contains('grab')) continue;
-      if (kind == 'cash' ||
-          name.contains('tunai (cash)') ||
-          (name.contains('cash') && !name.contains('grab')) ||
-          (name.contains('tunai') && !name.contains('grab'))) {
+      if (!name.contains('grab') &&
+          (kind == 'cash' || name == 'tunai' || name == 'cash' || name == 'kas tunai')) {
         return b.balance;
       }
     }
@@ -175,6 +219,7 @@ class LedgerService {
   }
 
   /// Mengambil snapshot saldo seluruh dompet untuk inisialisasi Rekap Harian (Setup Awal)
+  /// Menggunakan wallet_key eksak. Mandiri dihapus.
   Future<Map<String, double>> getRecapInitialBalances() async {
     final balances = await getAccountBalances();
     double cash = 0;
@@ -182,32 +227,41 @@ class LedgerService {
     double grabKredit = 0;
     double grabTunai = 0;
     double grabOvo = 0;
-    double mandiri = 0;
     double bca = 0;
 
     for (final b in balances) {
-      final name = b.name.toLowerCase().trim();
-      final kind = b.kind.toLowerCase().trim();
       final bal = b.balance.toDouble();
+      final key = b.walletKey;
 
-      if (name.contains('grab tunai')) {
-        grabTunai = bal;
-      } else if (name.contains('grab kredit')) {
-        grabKredit = bal;
-      } else if (name.contains('grab ovo') ||
-          (name.contains('ovo') && !name.contains('kredit'))) {
-        grabOvo = bal;
-      } else if (name.contains('shopeefood') || name.contains('shopee')) {
-        shopee = bal;
-      } else if (name.contains('bca') && !name.contains('cadangan')) {
-        bca = bal;
-      } else if (name.contains('mandiri')) {
-        mandiri = bal;
-      } else if (kind == 'cash' ||
-          name.contains('tunai (cash)') ||
-          ((name.contains('tunai') || name.contains('cash')) &&
-              !name.contains('grab'))) {
+      if (key == WalletKeys.cash) {
         cash = bal;
+      } else if (key == WalletKeys.shopeefood) {
+        shopee = bal;
+      } else if (key == WalletKeys.grabKredit) {
+        grabKredit = bal;
+      } else if (key == WalletKeys.grabTunai) {
+        grabTunai = bal;
+      } else if (key == WalletKeys.grabOvo) {
+        grabOvo = bal;
+      } else if (key == WalletKeys.bcaUtama) {
+        bca = bal;
+      } else if (key == null || key.isEmpty) {
+        // Fallback jika wallet_key belum diset
+        final name = b.name.toLowerCase().trim();
+        final kind = b.kind.toLowerCase().trim();
+        if (name.contains('grab tunai')) {
+          grabTunai = bal;
+        } else if (name.contains('grab kredit')) {
+          grabKredit = bal;
+        } else if (name.contains('grab ovo') || (name.contains('ovo') && !name.contains('kredit'))) {
+          grabOvo = bal;
+        } else if (name.contains('shopeefood') || name.contains('shopee')) {
+          shopee = bal;
+        } else if (name.contains('bca') && !name.contains('cadangan')) {
+          bca = bal;
+        } else if (!name.contains('grab') && (kind == 'cash' || name == 'tunai' || name == 'cash')) {
+          cash = bal;
+        }
       }
     }
 
@@ -217,7 +271,7 @@ class LedgerService {
       'grabKredit': grabKredit,
       'grabTunai': grabTunai,
       'grabOvo': grabOvo,
-      'mandiri': mandiri,
+      'mandiri': 0.0,
       'bca': bca,
     };
   }

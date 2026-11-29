@@ -8,7 +8,10 @@ CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('cash','bank','ewallet')),
+  wallet_key TEXT,
   opening_balance INTEGER NOT NULL DEFAULT 0,
+  opening_date TEXT,
+  opening_locked_at TEXT,
   is_active INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
@@ -127,7 +130,7 @@ WITH mv AS (
   SELECT to_account_id, amount
     FROM transactions WHERE deleted_at IS NULL AND status = 'cleared' AND kind = 'transfer'
 )
-SELECT a.id AS account_id, a.name, a.kind, a.opening_balance,
+SELECT a.id AS account_id, a.name, a.kind, a.wallet_key, a.opening_balance,
        a.opening_balance + COALESCE(SUM(mv.delta), 0) AS balance
 FROM accounts a
 LEFT JOIN mv ON mv.acc = a.id
