@@ -707,6 +707,70 @@ class RecapService {
       }
     }
 
+    // --- INTEGRASI SATU SUMBER KEBENARAN DARI BUKU KAS (TRANSACTIONS) ---
+    // Cari id akun yang sesuai dengan walletType
+    final targetWalletKey = WalletKeys.mapOrderWalletTypeToKey(walletType);
+    final accountRows = await db.query(
+      'accounts',
+      where: 'deleted_at IS NULL AND (wallet_key = ? OR id = ?)',
+      whereArgs: [targetWalletKey ?? walletType, walletType],
+    );
+
+    if (accountRows.isNotEmpty) {
+      final accId = accountRows.first['id'] as String;
+      // Ambil transaksi ledger langsung di akun ini dalam rentang tanggal
+      final ledgerTxs = await db.query(
+        'transactions',
+        where: 'deleted_at IS NULL AND status = "cleared" AND (account_id = ? OR to_account_id = ?) AND tanggal BETWEEN ? AND ?',
+        whereArgs: [accId, accId, startStr, endStr],
+        orderBy: 'tanggal ASC, created_at ASC',
+      );
+
+      for (final tx in ledgerTxs) {
+        final txNote = tx['note'] as String? ?? '';
+        // Abaikan transaksi yang merupakan cermin dari [order:...] agar tidak dihitung ganda
+        if (txNote.contains('[order:')) continue;
+
+        final txKind = tx['kind'] as String;
+        final txAmount = ((tx['amount'] as num?)?.toDouble()) ?? 0.0;
+        final txTanggal = DateTime.parse(tx['tanggal'] as String);
+        final txCategory = tx['category'] as String?;
+        final txAccId = tx['account_id'] as String;
+        final txToAccId = tx['to_account_id'] as String?;
+
+        double debit = 0;
+        double credit = 0;
+
+        if (txKind == 'income') {
+          credit = txAmount;
+        } else if (txKind == 'expense') {
+          debit = txAmount;
+        } else if (txKind == 'transfer') {
+          if (txAccId == accId) {
+            debit = txAmount;
+          } else if (txToAccId == accId) {
+            credit = txAmount;
+          }
+        }
+
+        currentBalance += (credit - debit);
+
+        String ket = txNote.isNotEmpty
+            ? txNote
+            : (txCategory ?? (txKind == 'income' ? 'Pemasukan Kas' : 'Pengeluaran Kas'));
+
+        mutations.add(
+          SaldoMutation(
+            tanggal: txTanggal,
+            keterangan: ket,
+            debit: debit,
+            kredit: credit,
+            runningBalance: currentBalance,
+          ),
+        );
+      }
+    }
+
     return mutations;
   }
 
