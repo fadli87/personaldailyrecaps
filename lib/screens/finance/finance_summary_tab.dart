@@ -205,94 +205,32 @@ class FinanceSummaryTab extends ConsumerWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          poolAsync.when(
+          const SizedBox(height: 16),
+          accountsAsync.when(
             loading: () =>
                 const Text('Memuat...', style: TextStyle(color: Colors.white)),
             error: (e, _) =>
                 Text('Error: $e', style: const TextStyle(color: Colors.white)),
-            data: (pools) {
-              final utama = pools['utama'] ?? 0;
-              final tambahan = pools['tambahan'] ?? 0;
-
+            data: (accounts) {
+              int total = 0;
+              for (final a in accounts) {
+                total += (a.balance as int);
+              }
               return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Kas Utama (Kanvasing)',
-                              style: TextStyle(
-                                  color: Colors.white70, fontSize: 12),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              currency.format(utama),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Container(height: 36, width: 1, color: Colors.white24),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Kas Tambahan (Ojol)',
-                              style: TextStyle(
-                                  color: Colors.white70, fontSize: 12),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              currency.format(tambahan),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                  const Text(
+                    'Total Likuiditas Seluruh Dompet',
+                    style: TextStyle(color: Colors.white70, fontSize: 13),
                   ),
-                  const Divider(color: Colors.white24, height: 24),
-                  accountsAsync.when(
-                    loading: () => const SizedBox(),
-                    error: (_, __) => const SizedBox(),
-                    data: (accounts) {
-                      var total = 0;
-                      for (final a in accounts) {
-                        total += (a.balance as int);
-                      }
-                      return Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text(
-                            'Total Likuiditas Semua Rekening',
-                            style:
-                                TextStyle(color: Colors.white70, fontSize: 12),
-                          ),
-                          Text(
-                            currency.format(total),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      );
-                    },
+                  const SizedBox(height: 6),
+                  Text(
+                    currency.format(total),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 26,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ],
               );
@@ -450,9 +388,9 @@ class FinanceSummaryTab extends ConsumerWidget {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text(
-                'Profit per Pekerjaan',
+                'Hasil Kerja & Operasional',
                 style: TextStyle(
-                  fontSize: 15,
+                  fontSize: 16,
                   fontWeight: FontWeight.bold,
                   color: Color(0xFF0F172A),
                 ),
@@ -464,9 +402,9 @@ class FinanceSummaryTab extends ConsumerWidget {
                   showDialog(
                     context: context,
                     builder: (ctx) => AlertDialog(
-                      title: const Text('Alokasi Biaya Motor'),
+                      title: const Text('Rumus Hasil Kerja'),
                       content: const Text(
-                        'Biaya motor bersama (BBM & servis) dialokasikan secara adil ke Kanvasing, Ojol, dan Pribadi proporsional terhadap km masing-masing dengan metode sisa terbesar (Hamilton-Hare).\n\nProfit = Pemasukan − Biaya Langsung − Alokasi Biaya Motor.',
+                        'Hasil Kerja = Pemasukan Kerja (Gaji + Insentif + Ojol) − Biaya Operasional Kendaraan (BBM + Servis).\n\nPenghasilan dihitung murni satu kali tanpa alokasi ganda.',
                       ),
                       actions: [
                         TextButton(
@@ -480,66 +418,56 @@ class FinanceSummaryTab extends ConsumerWidget {
               ),
             ],
           ),
-          const SizedBox(height: 8),
-
-          // Peringatan Biaya Motor Belum Teralokasi
-          if (summary.unallocatedVehicleCost > 0) ...[
-            Container(
-              padding: const EdgeInsets.all(12),
-              margin: const EdgeInsets.only(bottom: 12),
-              decoration: BoxDecoration(
-                color: Colors.amber.shade50,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.amber.shade300),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.warning_amber_rounded,
-                      color: Colors.amber.shade900, size: 20),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Biaya motor belum teralokasi: ${currency.format(summary.unallocatedVehicleCost)} (karena km bulan ini belum dicatat di tab Motor).',
-                      style:
-                          TextStyle(fontSize: 12, color: Colors.amber.shade900),
-                    ),
-                  ),
-                ],
-              ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(12),
             ),
-          ],
-
-          // Baris Kanvasing
-          _buildJobProfitRow(
-            label: 'Kanvasing (XL Satu)',
-            color: Colors.green.shade700,
-            income: kanvasing?.income ?? 0,
-            directExpense: kanvasing?.directExpense ?? 0,
-            allocatedVehicle: kanvasing?.allocatedVehicleCost ?? 0,
-            profit: kanvasing?.profit ?? 0,
-          ),
-          const Divider(height: 24),
-
-          // Baris Ojol
-          _buildJobProfitRow(
-            label: 'Ojol (Kas Tambahan)',
-            color: Colors.blue.shade700,
-            income: ojol?.income ?? 0,
-            directExpense: ojol?.directExpense ?? 0,
-            allocatedVehicle: ojol?.allocatedVehicleCost ?? 0,
-            profit: ojol?.profit ?? 0,
-          ),
-          const Divider(height: 24),
-
-          // Baris Pribadi
-          _buildJobProfitRow(
-            label: 'Pribadi',
-            color: Colors.purple.shade700,
-            income: pribadi?.income ?? 0,
-            directExpense: pribadi?.directExpense ?? 0,
-            allocatedVehicle: pribadi?.allocatedVehicleCost ?? 0,
-            profit: pribadi?.profit ?? 0,
-            isPersonal: true,
+            child: Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Total Pemasukan Kerja', style: TextStyle(fontWeight: FontWeight.w500)),
+                    Text(
+                      currency.format((kanvasing?.income ?? 0) + (ojol?.income ?? 0)),
+                      style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF2E7D32)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Total Biaya Kendaraan (BBM/Servis)', style: TextStyle(fontWeight: FontWeight.w500)),
+                    Text(
+                      '-${currency.format(summary.totalVehicleCost)}',
+                      style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red),
+                    ),
+                  ],
+                ),
+                const Divider(height: 20),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Hasil Kerja Bersih',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    ),
+                    Text(
+                      currency.format(((kanvasing?.income ?? 0) + (ojol?.income ?? 0)) - summary.totalVehicleCost),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 18,
+                        color: Color(0xFF0F172A),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ],
       ),

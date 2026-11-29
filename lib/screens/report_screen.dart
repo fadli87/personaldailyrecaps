@@ -455,12 +455,12 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
 
   Widget _buildMutationTab(bool isDesktop, String selectedAccount) {
     final accountOptions = [
-      {'value': 'cash', 'label': 'Kas Tunai'},
-      {'value': 'shopeefood', 'label': 'ShopeeFood'},
+      {'value': 'cash', 'label': 'Tunai'},
+      {'value': 'shopeefood', 'label': 'ShopeeFood (ShopeePay)'},
       {'value': 'grab_tunai', 'label': 'Grab Tunai'},
       {'value': 'grab_kredit', 'label': 'Grab Kredit'},
-      {'value': 'grab_ovo', 'label': 'Grab OVO'},
-      {'value': 'bca', 'label': 'Bank BCA'},
+      {'value': 'grab_ovo', 'label': 'Grab OVO (OVO)'},
+      {'value': 'bca', 'label': 'BCA Utama'},
     ];
 
     double saldoAwal = 0.0;

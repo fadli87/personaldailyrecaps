@@ -407,7 +407,7 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
               ),
               const SizedBox(height: 16),
 
-              // Rekening & Kas Sumber
+              // Rekening Sumber
               accountsAsync.when(
                 loading: () => const LinearProgressIndicator(),
                 error: (e, _) => Text('Gagal memuat rekening: $e'),
@@ -417,59 +417,30 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                   if (activeAccounts.isNotEmpty && _accountId == null) {
                     _accountId = activeAccounts.first.id;
                   }
-                  return Row(
-                    children: [
-                      Expanded(
-                        flex: 6,
-                        child: DropdownButtonFormField<String>(
-                          value: activeAccounts.any((a) => a.id == _accountId)
-                              ? _accountId
-                              : null,
-                          decoration: InputDecoration(
-                            labelText: _kind == 'transfer'
-                                ? 'Dari Rekening'
-                                : 'Rekening',
-                            border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12)),
-                          ),
-                          items: activeAccounts.map((a) {
-                            return DropdownMenuItem(
-                              value: a.id,
-                              child: Text('${a.name} (${a.kindText})'),
-                            );
-                          }).toList(),
-                          onChanged: (val) => setState(() => _accountId = val),
-                          validator: (val) =>
-                              val == null ? 'Pilih rekening' : null,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        flex: 4,
-                        child: DropdownButtonFormField<String>(
-                          value: _pool,
-                          decoration: InputDecoration(
-                            labelText: _kind == 'transfer' ? 'Dari Kas' : 'Kas',
-                            border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12)),
-                          ),
-                          items: const [
-                            DropdownMenuItem(
-                                value: 'utama', child: Text('Utama')),
-                            DropdownMenuItem(
-                                value: 'tambahan', child: Text('Tambahan')),
-                          ],
-                          onChanged: (val) =>
-                              setState(() => _pool = val ?? 'utama'),
-                        ),
-                      ),
-                    ],
+                  return DropdownButtonFormField<String>(
+                    value: activeAccounts.any((a) => a.id == _accountId)
+                        ? _accountId
+                        : null,
+                    decoration: InputDecoration(
+                      labelText: _kind == 'transfer' ? 'Dari Rekening' : 'Rekening',
+                      border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                    ),
+                    items: activeAccounts.map((a) {
+                      return DropdownMenuItem(
+                        value: a.id,
+                        child: Text('${a.name} (${a.kindText})'),
+                      );
+                    }).toList(),
+                    onChanged: (val) => setState(() => _accountId = val),
+                    validator: (val) =>
+                        val == null ? 'Pilih rekening' : null,
                   );
                 },
               ),
               const SizedBox(height: 16),
 
-              // Jika Transfer -> Rekening & Kas Tujuan
+              // Jika Transfer -> Rekening Tujuan
               if (_kind == 'transfer') ...[
                 accountsAsync.when(
                   loading: () => const SizedBox(),
@@ -480,53 +451,26 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                     if (activeAccounts.isNotEmpty && _toAccountId == null) {
                       _toAccountId = activeAccounts.first.id;
                     }
-                    return Row(
-                      children: [
-                        Expanded(
-                          flex: 6,
-                          child: DropdownButtonFormField<String>(
-                            value:
-                                activeAccounts.any((a) => a.id == _toAccountId)
-                                    ? _toAccountId
-                                    : null,
-                            decoration: InputDecoration(
-                              labelText: 'Ke Rekening',
-                              border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12)),
-                            ),
-                            items: activeAccounts.map((a) {
-                              return DropdownMenuItem(
-                                value: a.id,
-                                child: Text('${a.name} (${a.kindText})'),
-                              );
-                            }).toList(),
-                            onChanged: (val) =>
-                                setState(() => _toAccountId = val),
-                            validator: (val) =>
-                                val == null ? 'Pilih tujuan' : null,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          flex: 4,
-                          child: DropdownButtonFormField<String>(
-                            value: _toPool ?? 'utama',
-                            decoration: InputDecoration(
-                              labelText: 'Ke Kas',
-                              border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12)),
-                            ),
-                            items: const [
-                              DropdownMenuItem(
-                                  value: 'utama', child: Text('Utama')),
-                              DropdownMenuItem(
-                                  value: 'tambahan', child: Text('Tambahan')),
-                            ],
-                            onChanged: (val) =>
-                                setState(() => _toPool = val ?? 'utama'),
-                          ),
-                        ),
-                      ],
+                    return DropdownButtonFormField<String>(
+                      value:
+                          activeAccounts.any((a) => a.id == _toAccountId)
+                              ? _toAccountId
+                              : null,
+                      decoration: InputDecoration(
+                        labelText: 'Ke Rekening',
+                        border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                      items: activeAccounts.map((a) {
+                        return DropdownMenuItem(
+                          value: a.id,
+                          child: Text('${a.name} (${a.kindText})'),
+                        );
+                      }).toList(),
+                      onChanged: (val) =>
+                          setState(() => _toAccountId = val),
+                      validator: (val) =>
+                          val == null ? 'Pilih tujuan' : null,
                     );
                   },
                 ),
@@ -547,13 +491,14 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                               borderRadius: BorderRadius.circular(12)),
                         ),
                         items: const [
-                          DropdownMenuItem(value: 'ojol', child: Text('Ojol')),
+                          DropdownMenuItem(value: 'pekerjaan', child: Text('Pekerjaan / Hasil Kerja')),
                           DropdownMenuItem(
                               value: 'kendaraan',
-                              child: Text('Kendaraan (Operasional)')),
+                              child: Text('Kendaraan (BBM/Servis)')),
+                          DropdownMenuItem(value: 'pribadi', child: Text('Pribadi / Lainnya')),
                         ],
                         onChanged: (val) =>
-                            setState(() => _activity = val ?? 'ojol'),
+                            setState(() => _activity = val ?? 'pekerjaan'),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -563,9 +508,9 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                         controller: _categoryController,
                         decoration: InputDecoration(
                           labelText: 'Kategori',
-                          hintText: _activity == 'kendaraan'
-                              ? 'bbm / servis'
-                              : 'komisi / makan',
+                          hintText: _kind == 'income'
+                              ? 'Gaji pokok / Insentif / Ojol'
+                              : (_activity == 'kendaraan' ? 'BBM / Servis' : 'Belanja / Makan'),
                           border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(12)),
                         ),
