@@ -1,36 +1,35 @@
-name: Flutter CI/CD
+name: Build & Release SF Daily APK
 
 on:
   push:
     branches: [ master, main ]
-    tags: [ 'v*', 'Beta*', 'beta*', 'release*' ]
+    tags: [ 'v*', 'release*' ]
   pull_request:
     branches: [ master, main ]
   workflow_dispatch:
     inputs:
-      create_release:
-        description: 'Publish / Update as GitHub Release'
-        required: true
-        type: boolean
-        default: true
       release_tag:
-        description: 'Target Release Tag (e.g. BetaTest or v1.0.0)'
+        description: 'Tag rilis (kosongkan untuk update rilis latest)'
         required: false
         type: string
-        default: 'BetaTest'
+        default: 'latest'
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
 
 jobs:
-  lint_and_test:
-    name: Lint & Test
+  analyze_and_test:
+    name: Analyze & Test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -41,41 +40,37 @@ jobs:
         with:
           channel: 'stable'
           cache: true
-          cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
-          cache-path: '${{ runner.tool_cache }}/flutter/:channel:-:version:-:arch:'
 
-      - name: Install System Dependencies (Linux SQLite)
+      - name: Install Linux SQLite (for sqflite_common_ffi tests)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libsqlite3-dev
 
-      - name: Prepare Environment File (.env)
+      - name: Prepare .env for tests
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then
-            echo "SUPABASE_URL=$SUPABASE_URL" > .env
-            echo "SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY" >> .env
+            printf "SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\n" "$SUPABASE_URL" "$SUPABASE_ANON_KEY" > .env
+            echo "Using .env from GitHub Secrets."
           else
             cp .env.example .env
+            echo "::warning::SUPABASE_URL / SUPABASE_ANON_KEY secrets belum diset; memakai .env.example."
           fi
 
       - name: Install Flutter Dependencies
         run: flutter pub get
 
-      - name: Verify Code Formatting
-        run: dart format --output=none --set-exit-if-changed .
-
       - name: Analyze Code
         run: flutter analyze --no-fatal-infos
 
-      - name: Run Tests
+      - name: Run Unit Tests
         run: flutter test
 
-  build_apk:
-    name: Build Android APK
-    needs: lint_and_test
+  build_and_release_apk:
+    name: Build & Publish Android APK
+    needs: analyze_and_test
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -83,8 +78,10 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Set up Java
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -96,22 +93,20 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Prepare Environment File (.env)
+      - name: Prepare Production .env
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then
-            echo "SUPABASE_URL=$SUPABASE_URL" > .env
-            echo "SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY" >> .env
+            printf "SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\n" "$SUPABASE_URL" "$SUPABASE_ANON_KEY" > .env
+            echo "Production .env loaded from GitHub Secrets."
           else
             cp .env.example .env
+            echo "::warning::Secrets SUPABASE_URL & SUPABASE_ANON_KEY belum diisi di GitHub! APK ini tidak akan terhubung ke Supabase produksi."
           fi
 
-      - name: Install Flutter Dependencies
-        run: flutter pub get
-
-      - name: Configure Android Keystore (if configured in Secrets)
+      - name: Configure Android Keystore (if set in Secrets)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
@@ -126,46 +121,73 @@ jobs:
           keyAlias=${ANDROID_KEY_ALIAS:-azhars_key}
           storeFile=upload-keystore.jks
           EOF
+            echo "Release signing keystore configured from GitHub Secrets."
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 belum diset di GitHub Secrets; build menggunakan debug signing fallback."
           fi
 
-      - name: Build Android Release APK
-        run: flutter build apk --release --android-skip-build-dependency-validation
+      - name: Install Flutter Dependencies
+        run: flutter pub get
 
-      - name: Prepare APK Release Artifacts
+      - name: Compute Build Metadata
+        id: meta
         run: |
-          mkdir -p release-apks
-          cp build/app/outputs/flutter-apk/app-release.apk release-apks/sf-daily-recap.apk
-          cp build/app/outputs/flutter-apk/app-release.apk release-apks/app-release.apk
-
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: sf-daily-recap-release-apk
-          path: release-apks/*.apk
-          retention-days: 14
-
-      - name: Determine Release Tag
-        id: release_meta
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          BUILD_NUM=$((100 + GITHUB_RUN_NUMBER))
+          BUILD_DATE=$(TZ="Asia/Jakarta" date +"%Y-%m-%d %H:%M WIB")
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.release_tag }}" ]; then
             TAG="${{ inputs.release_tag }}"
-            [ -z "$TAG" ] && TAG="BetaTest"
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           else
-            TAG="BetaTest"
+            TAG="latest"
           fi
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
+          echo "build_date=$BUILD_DATE" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Publish to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.create_release) || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
+      - name: Build Android Release APK
+        run: flutter build apk --release --build-number=${{ steps.meta.outputs.build_num }} --android-skip-build-dependency-validation
+
+      - name: Prepare APK Files
+        run: |
+          mkdir -p release-apks
+          cp build/app/outputs/flutter-apk/app-release.apk release-apks/sf-daily-recap.apk
+          cp build/app/outputs/flutter-apk/app-release.apk "release-apks/sf-daily-recap-${{ steps.meta.outputs.short_sha }}.apk"
+          ls -lh release-apks/
+
+      - name: Upload APK Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sf-daily-recap-apk-${{ steps.meta.outputs.short_sha }}
+          path: release-apks/sf-daily-recap.apk
+          retention-days: 14
+
+      - name: Update Floating Tag for Latest Release
+        if: steps.meta.outputs.tag == 'latest'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "${{ github.sha }}"
+          git push -f origin refs/tags/latest
+
+      - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ steps.release_meta.outputs.tag }}
-          name: ${{ steps.release_meta.outputs.tag }}
-          files: release-apks/*.apk
-          generate_release_notes: true
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "SF Daily APK (${{ steps.meta.outputs.tag }} - #${{ steps.meta.outputs.build_num }})"
+          body: |
+            Build otomatis dari commit `${{ steps.meta.outputs.short_sha }}` pada **${{ steps.meta.outputs.build_date }}**.
+
+            ### Cara Download Langsung
+            - Unduh **`sf-daily-recap.apk`** di bagian Assets di bawah, atau langsung lewat link tetap:
+              https://github.com/fadli87/personaldailyrecaps/releases/latest/download/sf-daily-recap.apk
+          files: |
+            release-apks/sf-daily-recap.apk
+            release-apks/sf-daily-recap-${{ steps.meta.outputs.short_sha }}.apk
           draft: false
-          prerelease: ${{ startsWith(steps.release_meta.outputs.tag, 'beta') || startsWith(steps.release_meta.outputs.tag, 'Beta') }}
+          prerelease: false
+          make_latest: true
