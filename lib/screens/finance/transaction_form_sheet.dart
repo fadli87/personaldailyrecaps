@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../logic/ledger_math.dart';
+import '../../models/account.dart';
 import '../../models/ledger_transaction.dart';
+import '../../models/wallet_keys.dart';
 import '../../providers/finance_providers.dart';
 
 class TransactionFormSheet extends ConsumerStatefulWidget {
@@ -27,17 +29,18 @@ class TransactionFormSheet extends ConsumerStatefulWidget {
 class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
   final _formKey = GlobalKey<FormState>();
   final _amountController = TextEditingController();
-  final _categoryController = TextEditingController();
   final _noteController = TextEditingController();
 
   late String _kind; // income, expense, transfer
   late DateTime _tanggal;
   String? _accountId;
   String? _toAccountId;
-  late String _activity; // kanvasing, ojol, pribadi, kendaraan
+  String? _selectedCategory;
+  String? _selectedGroup;
   String? _vehicleId;
   bool _isPending = false;
   bool _isLoading = false;
+  bool _userPickedAccountManually = false;
 
   @override
   void initState() {
@@ -49,15 +52,27 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
       _amountController.text = tx.amount.toString();
       _accountId = tx.accountId;
       _toAccountId = tx.toAccountId;
-      _activity = tx.activity;
+      _selectedCategory = tx.kind == 'transfer' ? null : tx.category;
       _vehicleId = tx.vehicleId;
-      _categoryController.text = tx.category ?? '';
       _noteController.text = tx.note ?? '';
       _isPending = tx.status == 'pending';
+      _userPickedAccountManually = true;
     } else {
       _kind = widget.initialKind ?? 'income';
       _tanggal = DateTime.now();
-      _activity = widget.initialActivity ?? 'kanvasing';
+      if (_kind == 'income') {
+        _selectedCategory = widget.initialActivity == 'ojol'
+            ? 'Ojol ShopeeFood'
+            : 'Gaji pokok';
+        _selectedGroup = CategoryGroups.pemasukanKerja;
+      } else if (_kind == 'expense') {
+        _selectedCategory = widget.initialActivity == 'kendaraan'
+            ? 'BBM'
+            : 'Makan';
+        _selectedGroup = widget.initialActivity == 'kendaraan'
+            ? CategoryGroups.biayaKendaraan
+            : CategoryGroups.pribadi;
+      }
       _loadLastPreferences();
     }
   }
@@ -67,23 +82,27 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
     if (!mounted) return;
     setState(() {
       _accountId ??= prefs.getString('last_ledger_account_id');
-      if (widget.initialActivity == null) {
-        final savedAct = prefs.getString('last_ledger_activity') ?? _activity;
-        _activity = const ['kanvasing', 'ojol', 'pribadi', 'kendaraan']
-                .contains(savedAct)
-            ? savedAct
-            : 'kanvasing';
-      }
-      _vehicleId = prefs.getString('last_ledger_vehicle_id');
+      _vehicleId ??= prefs.getString('last_ledger_vehicle_id');
     });
   }
 
   @override
   void dispose() {
     _amountController.dispose();
-    _categoryController.dispose();
     _noteController.dispose();
     super.dispose();
+  }
+
+  String _resolvedActivity(Map<String, List<String>> allCategories) {
+    if (_kind == 'transfer') return 'pribadi';
+    final catService = ref.read(categoryServiceProvider);
+    final group = _selectedGroup ??
+        catService.findGroupForCategory(_selectedCategory, allCategories);
+    return activityForCategoryGroup(
+      kind: _kind,
+      group: group,
+      category: _selectedCategory,
+    );
   }
 
   Future<void> _pickDate() async {
@@ -111,7 +130,105 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
     }
   }
 
-  Future<void> _saveTransaction() async {
+  Future<void> _showAddCustomCategoryDialog() async {
+    final allowedGroups = CategoryGroups.groupsForKind(_kind);
+    if (allowedGroups.isEmpty) return;
+
+    String chosenGroup =
+        allowedGroups.contains(_selectedGroup) ? _selectedGroup! : allowedGroups.first;
+    final nameCtrl = TextEditingController();
+
+    final created = await showDialog<({String group, String name})>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Tambah Kategori Baru'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                value: chosenGroup,
+                decoration: InputDecoration(
+                  labelText: 'Kelompok',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                items: allowedGroups
+                    .map((g) => DropdownMenuItem(value: g, child: Text(g)))
+                    .toList(),
+                onChanged: (val) {
+                  if (val != null) setDialogState(() => chosenGroup = val);
+                },
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: InputDecoration(
+                  labelText: 'Nama Kategori',
+                  hintText: 'Misal: Bonus target / Cuci motor',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Batal'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final text = nameCtrl.text.trim();
+                if (text.isEmpty) return;
+                Navigator.pop(ctx, (group: chosenGroup, name: text));
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF2E7D32),
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Simpan'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    nameCtrl.dispose();
+    if (created == null) return;
+
+    await ref.read(categoryServiceProvider).addCustomCategory(
+          group: created.group,
+          name: created.name,
+        );
+    ref.invalidate(allCategoriesByGroupProvider);
+    if (!mounted) return;
+    setState(() {
+      _selectedGroup = created.group;
+      _selectedCategory = created.name;
+    });
+  }
+
+  void _maybeSuggestWalletForCategory(
+    String? category,
+    List<Account> activeAccounts,
+  ) {
+    if (_userPickedAccountManually || widget.existingTransaction != null) return;
+    if (category == null) return;
+    final lower = category.trim().toLowerCase();
+    if (lower == 'ojol shopeefood') {
+      final sf = activeAccounts.where((a) => a.walletKey == WalletKeys.shopeefood);
+      if (sf.isNotEmpty) {
+        _accountId = sf.first.id;
+      }
+    }
+  }
+
+  Future<void> _saveTransaction(Map<String, List<String>> allCategories) async {
     if (!_formKey.currentState!.validate()) return;
 
     final rawAmount = int.tryParse(_amountController.text.replaceAll('.', ''));
@@ -154,12 +271,28 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
         );
         return;
       }
+    } else if (_selectedCategory == null || _selectedCategory!.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Pilih kategori transaksi terlebih dahulu.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
     }
 
     setState(() => _isLoading = true);
 
     try {
       final ledgerService = ref.read(ledgerServiceProvider);
+      final derivedActivity = _resolvedActivity(allCategories);
+      final isVehicleCost = _kind == 'expense' && derivedActivity == 'kendaraan';
+      final finalCategory = _kind == 'transfer'
+          ? null
+          : (_selectedCategory?.trim().isEmpty == true
+              ? null
+              : _selectedCategory!.trim());
+
       final tx = widget.existingTransaction != null
           ? widget.existingTransaction!.copyWith(
               tanggal: _tanggal,
@@ -169,13 +302,9 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
               toAccountId: _kind == 'transfer' ? _toAccountId : null,
               pool: 'utama',
               toPool: _kind == 'transfer' ? 'utama' : null,
-              activity: _kind == 'transfer' ? 'pribadi' : _activity,
-              category: _categoryController.text.trim().isEmpty
-                  ? null
-                  : _categoryController.text.trim(),
-              vehicleId: (_activity == 'kendaraan' && _kind != 'transfer')
-                  ? _vehicleId
-                  : null,
+              activity: _kind == 'transfer' ? 'pribadi' : derivedActivity,
+              category: finalCategory,
+              vehicleId: isVehicleCost ? _vehicleId : null,
               status: (_kind == 'income' && _isPending) ? 'pending' : 'cleared',
               note: _noteController.text.trim().isEmpty
                   ? null
@@ -189,13 +318,9 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
               toAccountId: _kind == 'transfer' ? _toAccountId : null,
               pool: 'utama',
               toPool: _kind == 'transfer' ? 'utama' : null,
-              activity: _kind == 'transfer' ? 'pribadi' : _activity,
-              category: _categoryController.text.trim().isEmpty
-                  ? null
-                  : _categoryController.text.trim(),
-              vehicleId: (_activity == 'kendaraan' && _kind != 'transfer')
-                  ? _vehicleId
-                  : null,
+              activity: _kind == 'transfer' ? 'pribadi' : derivedActivity,
+              category: finalCategory,
+              vehicleId: isVehicleCost ? _vehicleId : null,
               status: (_kind == 'income' && _isPending) ? 'pending' : 'cleared',
               note: _noteController.text.trim().isEmpty
                   ? null
@@ -213,13 +338,13 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
       if (_accountId != null) {
         await prefs.setString('last_ledger_account_id', _accountId!);
       }
-      await prefs.setString('last_ledger_activity', _activity);
       if (_vehicleId != null) {
         await prefs.setString('last_ledger_vehicle_id', _vehicleId!);
       }
 
       // Segarkan provider terkait
       ref.invalidate(accountBalancesProvider);
+      ref.invalidate(cashWalletSnapshotProvider);
       ref.invalidate(dashboardLedgerProvider);
       ref.invalidate(monthSummaryProvider);
       ref.invalidate(transactionsProvider);
@@ -253,12 +378,88 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
     }
   }
 
+  List<DropdownMenuItem<String>> _buildGroupedCategoryItems(
+    Map<String, List<String>> allCategories,
+  ) {
+    final allowedGroups = CategoryGroups.groupsForKind(_kind);
+    final items = <DropdownMenuItem<String>>[];
+    final addedLower = <String>{};
+
+    for (final group in allowedGroups) {
+      items.add(
+        DropdownMenuItem<String>(
+          value: '__header__$group',
+          enabled: false,
+          child: Text(
+            group.toUpperCase(),
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              color: Colors.blueGrey.shade600,
+              letterSpacing: 0.5,
+            ),
+          ),
+        ),
+      );
+      final cats = allCategories[group] ?? const <String>[];
+      for (final cat in cats) {
+        final lower = cat.toLowerCase();
+        if (addedLower.add(lower)) {
+          items.add(
+            DropdownMenuItem<String>(
+              value: cat,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 10),
+                child: Text(cat),
+              ),
+            ),
+          );
+        }
+      }
+    }
+
+    // Jika sedang edit transaksi lama dengan kategori yang belum ada di daftar
+    if (_selectedCategory != null &&
+        _selectedCategory!.trim().isNotEmpty &&
+        !addedLower.contains(_selectedCategory!.trim().toLowerCase())) {
+      items.add(
+        DropdownMenuItem<String>(
+          value: _selectedCategory,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 10),
+            child: Text(_selectedCategory!),
+          ),
+        ),
+      );
+    }
+
+    return items;
+  }
+
   @override
   Widget build(BuildContext context) {
     final accountsAsync = ref.watch(accountsProvider);
     final vehiclesAsync = ref.watch(vehiclesProvider);
+    final categoriesAsync = ref.watch(allCategoriesByGroupProvider);
+    final allCategories = categoriesAsync.value ?? CategoryGroups.defaultCategories;
+    final activeAccountsList =
+        (accountsAsync.value ?? <Account>[]).where((a) => a.isActive).toList();
 
     final isEdit = widget.existingTransaction != null;
+    final derivedActivity = _resolvedActivity(allCategories);
+    final showVehiclePicker =
+        _kind == 'expense' && derivedActivity == 'kendaraan';
+
+    // Pastikan nilai dropdown kategori valid untuk kind saat ini
+    final groupedItems = _buildGroupedCategoryItems(allCategories);
+    final selectableValues = groupedItems
+        .where((i) => i.enabled && i.value != null)
+        .map((i) => i.value!)
+        .toSet();
+    final effectiveCategory =
+        (_selectedCategory != null && selectableValues.contains(_selectedCategory))
+            ? _selectedCategory
+            : null;
 
     return Padding(
       padding: EdgeInsets.only(
@@ -332,7 +533,15 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                     setState(() {
                       _kind = val.first;
                       if (_kind == 'transfer') {
-                        _activity = 'pribadi';
+                        _selectedCategory = null;
+                        _selectedGroup = null;
+                        _isPending = false;
+                      } else if (_kind == 'income') {
+                        _selectedCategory = 'Gaji pokok';
+                        _selectedGroup = CategoryGroups.pemasukanKerja;
+                      } else if (_kind == 'expense') {
+                        _selectedCategory = 'BBM';
+                        _selectedGroup = CategoryGroups.biayaKendaraan;
                         _isPending = false;
                       }
                     });
@@ -401,6 +610,64 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
               ),
               const SizedBox(height: 16),
 
+              // Jika Bukan Transfer -> Kategori Berkelompok + Tambah Kategori
+              if (_kind != 'transfer') ...[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: effectiveCategory,
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          labelText: 'Kategori',
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12)),
+                        ),
+                        items: groupedItems,
+                        onChanged: (val) {
+                          if (val == null || val.startsWith('__header__')) {
+                            return;
+                          }
+                          final group = ref
+                              .read(categoryServiceProvider)
+                              .findGroupForCategory(val, allCategories);
+                          setState(() {
+                            _selectedCategory = val;
+                            _selectedGroup = group;
+                            _maybeSuggestWalletForCategory(
+                                val, activeAccountsList);
+                          });
+                        },
+                        validator: (val) => (val == null ||
+                                val.trim().isEmpty ||
+                                val.startsWith('__header__'))
+                            ? 'Pilih kategori'
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Tooltip(
+                      message: 'Tambah kategori kustom',
+                      child: SizedBox(
+                        height: 56,
+                        child: OutlinedButton(
+                          onPressed: _showAddCustomCategoryDialog,
+                          style: OutlinedButton.styleFrom(
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                          ),
+                          child: const Icon(Icons.add, size: 20),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+              ],
+
               // Rekening Sumber
               accountsAsync.when(
                 loading: () => const LinearProgressIndicator(),
@@ -416,7 +683,9 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                         ? _accountId
                         : null,
                     decoration: InputDecoration(
-                      labelText: _kind == 'transfer' ? 'Dari Rekening' : 'Rekening',
+                      labelText: _kind == 'transfer'
+                          ? 'Dari Rekening'
+                          : (_kind == 'income' ? 'Masuk ke Dompet' : 'Bayar dari Dompet'),
                       border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(12)),
                     ),
@@ -426,7 +695,10 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                         child: Text('${a.name} (${a.kindText})'),
                       );
                     }).toList(),
-                    onChanged: (val) => setState(() => _accountId = val),
+                    onChanged: (val) => setState(() {
+                      _accountId = val;
+                      _userPickedAccountManually = true;
+                    }),
                     validator: (val) =>
                         val == null ? 'Pilih rekening' : null,
                   );
@@ -434,7 +706,7 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
               ),
               const SizedBox(height: 16),
 
-              // Jika Transfer -> Rekening Tujuan
+              // Jika Transfer -> Rekening Tujuan (tanpa kategori/aktivitas)
               if (_kind == 'transfer') ...[
                 accountsAsync.when(
                   loading: () => const SizedBox(),
@@ -446,10 +718,9 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                       _toAccountId = activeAccounts.first.id;
                     }
                     return DropdownButtonFormField<String>(
-                      value:
-                          activeAccounts.any((a) => a.id == _toAccountId)
-                              ? _toAccountId
-                              : null,
+                      value: activeAccounts.any((a) => a.id == _toAccountId)
+                          ? _toAccountId
+                          : null,
                       decoration: InputDecoration(
                         labelText: 'Ke Rekening',
                         border: OutlineInputBorder(
@@ -461,167 +732,83 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                           child: Text('${a.name} (${a.kindText})'),
                         );
                       }).toList(),
-                      onChanged: (val) =>
-                          setState(() => _toAccountId = val),
-                      validator: (val) =>
-                          val == null ? 'Pilih tujuan' : null,
+                      onChanged: (val) => setState(() => _toAccountId = val),
+                      validator: (val) => val == null ? 'Pilih tujuan' : null,
                     );
                   },
                 ),
                 const SizedBox(height: 16),
               ],
 
-              // Jika Bukan Transfer -> Aktivitas & (Kategori / Kendaraan)
-              if (_kind != 'transfer') ...[
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 5,
-                      child: DropdownButtonFormField<String>(
-                        value: const ['kanvasing', 'ojol', 'kendaraan', 'pribadi']
-                                .contains(_activity)
-                            ? _activity
-                            : 'kanvasing',
-                        decoration: InputDecoration(
-                          labelText: 'Aktivitas',
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                        ),
-                        items: const [
-                          DropdownMenuItem(
-                              value: 'kanvasing',
-                              child: Text('Pekerjaan / Sales')),
-                          DropdownMenuItem(
-                              value: 'ojol', child: Text('Ojol')),
-                          DropdownMenuItem(
-                              value: 'kendaraan',
-                              child: Text('Kendaraan (BBM/Servis)')),
-                          DropdownMenuItem(
-                              value: 'pribadi',
-                              child: Text('Pribadi / Lainnya')),
-                        ],
-                        onChanged: (val) =>
-                            setState(() => _activity = val ?? 'kanvasing'),
+              // Jika kategori Biaya Kendaraan -> Pilih Motor
+              if (showVehiclePicker) ...[
+                vehiclesAsync.when(
+                  loading: () => const LinearProgressIndicator(),
+                  error: (e, _) => Text('Gagal memuat motor: $e'),
+                  data: (vehicles) {
+                    final activeVehicles =
+                        vehicles.where((v) => v.isActive).toList();
+                    if (activeVehicles.isNotEmpty && _vehicleId == null) {
+                      _vehicleId = activeVehicles.first.id;
+                    }
+                    return DropdownButtonFormField<String>(
+                      value: activeVehicles.any((v) => v.id == _vehicleId)
+                          ? _vehicleId
+                          : null,
+                      decoration: InputDecoration(
+                        labelText: 'Motor Terkait',
+                        border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        helperText:
+                            'Dicatat sebagai biaya kendaraan (mengurangi Hasil Kerja)',
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 5,
-                      child: TextFormField(
-                        controller: _categoryController,
-                        decoration: InputDecoration(
-                          labelText: 'Kategori',
-                          hintText: _kind == 'income'
-                              ? 'Gaji pokok / Insentif / Ojol'
-                              : (_activity == 'kendaraan' ? 'BBM / Servis' : 'Belanja / Makan'),
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                        ),
-                      ),
-                    ),
-                  ],
+                      items: activeVehicles.map((v) {
+                        return DropdownMenuItem(
+                          value: v.id,
+                          child: Text(v.name +
+                              (v.plateHint != null ? ' (${v.plateHint})' : '')),
+                        );
+                      }).toList(),
+                      onChanged: (val) => setState(() => _vehicleId = val),
+                    );
+                  },
                 ),
-                if (_kind == 'income') ...[
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: kStandardIncomeCategories.map((cat) {
-                      final selected = _categoryController.text.trim().toLowerCase() ==
-                          cat.toLowerCase();
-                      return ChoiceChip(
-                        label: Text(cat, style: const TextStyle(fontSize: 12)),
-                        selected: selected,
-                        selectedColor: const Color(0xFFDCFCE7),
-                        onSelected: (_) {
-                          setState(() {
-                            _categoryController.text = cat;
-                            if (cat == 'Penghasilan ojol') {
-                              _activity = 'ojol';
-                            } else if (cat == 'Gaji pokok' ||
-                                cat == 'Insentif sales') {
-                              _activity = 'kanvasing';
-                            }
-                          });
-                        },
-                      );
-                    }).toList(),
-                  ),
-                ],
                 const SizedBox(height: 16),
+              ],
 
-                // Jika aktivitas Kendaraan -> Pilih Motor
-                if (_activity == 'kendaraan') ...[
-                  vehiclesAsync.when(
-                    loading: () => const LinearProgressIndicator(),
-                    error: (e, _) => Text('Gagal memuat motor: $e'),
-                    data: (vehicles) {
-                      final activeVehicles =
-                          vehicles.where((v) => v.isActive).toList();
-                      if (activeVehicles.isNotEmpty && _vehicleId == null) {
-                        _vehicleId = activeVehicles.first.id;
-                      }
-                      return DropdownButtonFormField<String>(
-                        value: activeVehicles.any((v) => v.id == _vehicleId)
-                            ? _vehicleId
-                            : null,
-                        decoration: InputDecoration(
-                          labelText: 'Motor Terkait',
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                          helperText:
-                              'Dicatat sebagai biaya operasional kendaraan (BBM/Servis)',
-                        ),
-                        items: activeVehicles.map((v) {
-                          return DropdownMenuItem(
-                            value: v.id,
-                            child: Text(v.name +
-                                (v.plateHint != null
-                                    ? ' (${v.plateHint})'
-                                    : '')),
-                          );
-                        }).toList(),
-                        onChanged: (val) => setState(() => _vehicleId = val),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 16),
-                ],
-
-                // Switch Belum Cair (Hanya Pemasukan)
-                if (_kind == 'income') ...[
-                  Container(
-                    decoration: BoxDecoration(
+              // Switch Belum Cair (Hanya Pemasukan)
+              if (_kind == 'income') ...[
+                Container(
+                  decoration: BoxDecoration(
+                    color: _isPending
+                        ? Colors.amber.shade50
+                        : Colors.grey.shade50,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
                       color: _isPending
-                          ? Colors.amber.shade50
-                          : Colors.grey.shade50,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: _isPending
-                            ? Colors.amber.shade400
-                            : Colors.grey.shade300,
-                      ),
-                    ),
-                    child: SwitchListTile(
-                      title: const Text(
-                        'Komisi Belum Cair (Pending)',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w600, fontSize: 14),
-                      ),
-                      subtitle: Text(
-                        _isPending
-                            ? 'Tidak masuk saldo rekening hingga ditandai cair.'
-                            : 'Langsung masuk saldo rekening (cleared).',
-                        style: TextStyle(
-                            fontSize: 12, color: Colors.grey.shade700),
-                      ),
-                      value: _isPending,
-                      activeColor: Colors.amber.shade800,
-                      onChanged: (val) => setState(() => _isPending = val),
+                          ? Colors.amber.shade400
+                          : Colors.grey.shade300,
                     ),
                   ),
-                  const SizedBox(height: 16),
-                ],
+                  child: SwitchListTile(
+                    title: const Text(
+                      'Komisi Belum Cair (Pending)',
+                      style:
+                          TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      _isPending
+                          ? 'Tidak masuk saldo rekening hingga ditandai cair.'
+                          : 'Langsung masuk saldo rekening (cleared).',
+                      style:
+                          TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                    ),
+                    value: _isPending,
+                    activeColor: Colors.amber.shade800,
+                    onChanged: (val) => setState(() => _isPending = val),
+                  ),
+                ),
+                const SizedBox(height: 16),
               ],
 
               // Catatan
@@ -641,7 +828,9 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                 width: double.infinity,
                 height: 48,
                 child: ElevatedButton.icon(
-                  onPressed: _isLoading ? null : _saveTransaction,
+                  onPressed: _isLoading
+                      ? null
+                      : () => _saveTransaction(allCategories),
                   icon: _isLoading
                       ? const SizedBox(
                           width: 20,

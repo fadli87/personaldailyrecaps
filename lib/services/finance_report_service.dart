@@ -1,4 +1,5 @@
 import '../logic/ledger_math.dart';
+import 'category_service.dart';
 import 'ledger_service.dart';
 import 'local_db.dart';
 
@@ -100,8 +101,23 @@ class DashboardLedgerSnapshot {
 
 class FinanceReportService {
   final LedgerService ledgerService;
+  final CategoryService categoryService;
 
-  FinanceReportService({required this.ledgerService});
+  FinanceReportService({
+    required this.ledgerService,
+    CategoryService? categoryService,
+  }) : categoryService = categoryService ?? CategoryService();
+
+  Future<({Set<String> workIncome, Set<String> vehicleCost})>
+      _loadCustomWorkCategorySets() async {
+    final custom = await categoryService.getCustomCategoriesByGroup();
+    return (
+      workIncome: (custom[CategoryGroups.pemasukanKerja] ?? const <String>[])
+          .toSet(),
+      vehicleCost: (custom[CategoryGroups.biayaKendaraan] ?? const <String>[])
+          .toSet(),
+    );
+  }
 
   Future<FinanceMonthSummary> monthSummary(DateTime month,
           {String? vehicleId}) =>
@@ -151,9 +167,14 @@ class FinanceReportService {
       endDate,
       vehicleId: vehicleId,
     );
+    final customCats = await _loadCustomWorkCategorySets();
     final totalVehicleCost = sumVehicleCost(ledgerTxs);
     final pendingIncome = sumPendingIncome(ledgerTxs);
-    final workResult = computeWorkResult(ledgerTxs);
+    final workResult = computeWorkResult(
+      ledgerTxs,
+      customWorkIncomeCategories: customCats.workIncome,
+      customVehicleCostCategories: customCats.vehicleCost,
+    );
 
     int totalIncome = 0;
     int totalExpense = 0;
@@ -270,7 +291,12 @@ class FinanceReportService {
       }
     }
 
-    final workResult = computeWorkResult(ledgerTxs);
+    final customCats = await _loadCustomWorkCategorySets();
+    final workResult = computeWorkResult(
+      ledgerTxs,
+      customWorkIncomeCategories: customCats.workIncome,
+      customVehicleCostCategories: customCats.vehicleCost,
+    );
 
     // Hitung jarak tempuh aman (>= 0) & total BBM dari fuel_fillings
     final totalKm =

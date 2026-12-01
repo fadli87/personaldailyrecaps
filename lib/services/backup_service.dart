@@ -8,6 +8,7 @@ import 'sync_service.dart';
 class BackupService {
   static const List<String> backupTables = <String>[
     ...SyncService.syncOrder,
+    'cash_audits',
     'pending_deletions',
     'sync_failures',
   ];

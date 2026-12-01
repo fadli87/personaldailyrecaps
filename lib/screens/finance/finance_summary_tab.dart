@@ -260,7 +260,8 @@ class FinanceSummaryTab extends ConsumerWidget {
 
         return Card(
           elevation: 2,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           child: InkWell(
             borderRadius: BorderRadius.circular(16),
             onTap: () {
@@ -281,13 +282,16 @@ class FinanceSummaryTab extends ConsumerWidget {
                         children: [
                           Icon(
                             isDone ? Icons.check_circle : Icons.flag,
-                            color: isDone ? const Color(0xFF16A34A) : const Color(0xFF2E7D32),
+                            color: isDone
+                                ? const Color(0xFF16A34A)
+                                : const Color(0xFF2E7D32),
                             size: 20,
                           ),
                           const SizedBox(width: 8),
                           Text(
                             g.name,
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 14),
                           ),
                         ],
                       ),
@@ -298,10 +302,13 @@ class FinanceSummaryTab extends ConsumerWidget {
                             style: TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 13,
-                              color: isDone ? const Color(0xFF16A34A) : const Color(0xFF2E7D32),
+                              color: isDone
+                                  ? const Color(0xFF16A34A)
+                                  : const Color(0xFF2E7D32),
                             ),
                           ),
-                          const Icon(Icons.chevron_right, size: 18, color: Colors.grey),
+                          const Icon(Icons.chevron_right,
+                              size: 18, color: Colors.grey),
                         ],
                       ),
                     ],
@@ -325,7 +332,9 @@ class FinanceSummaryTab extends ConsumerWidget {
                       value: progress,
                       minHeight: 8,
                       backgroundColor: Colors.grey.shade200,
-                      color: isDone ? const Color(0xFF16A34A) : const Color(0xFF2E7D32),
+                      color: isDone
+                          ? const Color(0xFF16A34A)
+                          : const Color(0xFF2E7D32),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -334,11 +343,15 @@ class FinanceSummaryTab extends ConsumerWidget {
                     children: [
                       Text(
                         'Terkumpul: ${currency.format(current)}',
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF2E7D32)),
+                        style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF2E7D32)),
                       ),
                       Text(
                         'Target: ${currency.format(target)}',
-                        style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                        style: TextStyle(
+                            fontSize: 12, color: Colors.grey.shade600),
                       ),
                     ],
                   ),
@@ -475,6 +488,7 @@ class FinanceSummaryTab extends ConsumerWidget {
     final int gajiPokok = work.gajiPokok as int;
     final int insentifSales = work.insentifSales as int;
     final int penghasilanOjol = work.penghasilanOjol as int;
+    final int pemasukanKerjaLain = work.pemasukanKerjaLain as int;
     final int totalPemasukanKerja = work.totalPemasukanKerja as int;
     final int biayaKendaraan = work.biayaKendaraan as int;
     final int hasilBersih = work.hasilKerjaBersih as int;
@@ -516,7 +530,7 @@ class FinanceSummaryTab extends ConsumerWidget {
                     builder: (ctx) => AlertDialog(
                       title: const Text('Rumus Hasil Kerja'),
                       content: const Text(
-                        'Hasil Kerja = Gaji Pokok + Insentif Sales + Penghasilan Ojol − Biaya Kendaraan (BBM/Servis).\n\nDideteksi berdasarkan kategori pemasukan. Transfer dan Pembayaran Hutang dikecualikan.',
+                        'Hasil Kerja = Pemasukan Kerja (Gaji Pokok, Insentif Sales, Ojol ShopeeFood/Grab, Tip Ojol, kategori kerja kustom) − Biaya Kendaraan (BBM, Servis, Parkir/Tol).\n\nDideteksi berdasarkan kategori transaksi. Transfer, Selisih Kas, dan Pembayaran Hutang dikecualikan.',
                       ),
                       actions: [
                         TextButton(
@@ -584,6 +598,24 @@ class FinanceSummaryTab extends ConsumerWidget {
                               fontSize: 12, color: Colors.grey.shade700)),
                       Text(
                         currency.format(penghasilanOjol),
+                        style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF2E7D32)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                ],
+                if (pemasukanKerjaLain > 0) ...[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Pemasukan Kerja Lainnya',
+                          style: TextStyle(
+                              fontSize: 12, color: Colors.grey.shade700)),
+                      Text(
+                        currency.format(pemasukanKerjaLain),
                         style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -740,9 +772,7 @@ class FinanceSummaryTab extends ConsumerWidget {
               Expanded(
                 child: _buildMetricItem(
                   title: 'Total Jarak Tempuh',
-                  value: totalKm > 0
-                      ? '${totalKm.toStringAsFixed(1)} km'
-                      : '-',
+                  value: totalKm > 0 ? '${totalKm.toStringAsFixed(1)} km' : '-',
                   icon: Icons.speed,
                   color: Colors.blue.shade700,
                 ),

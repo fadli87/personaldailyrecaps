@@ -4,7 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/recap_providers.dart';
 import '../services/sync_service.dart';
-import 'daily_recap_detail_screen.dart';
+import 'cash_audit_screen.dart';
 import 'dashboard_screen.dart';
 import 'report_screen.dart';
 import 'profile_screen.dart';
@@ -73,89 +73,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   @override
   Widget build(BuildContext context) {
     final currentIndex = ref.watch(homeTabProvider);
-    final recapsAsync = ref.watch(recapsProvider);
 
-    final List<Widget> pages = [
-      // Halaman 0: Dashboard Eksekutif
-      const DashboardScreen(),
-      // Halaman 1: Daftar Rekap Harian
-      RefreshIndicator(
-        onRefresh: () async {
-          await SyncService.sync();
-          ref.invalidate(recapsProvider);
-          try {
-            await ref.read(recapsProvider.future);
-          } catch (_) {}
-        },
-        child: recapsAsync.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (err, stack) => Center(
-            child: ListView(
-              shrinkWrap: true,
-              physics: const AlwaysScrollableScrollPhysics(),
-              children: [
-                Center(child: Text('Gagal memuat data: $err')),
-                const SizedBox(height: 8),
-                Center(
-                  child: ElevatedButton(
-                    onPressed: () => ref.invalidate(recapsProvider),
-                    child: const Text('Coba Lagi'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          data: (recaps) {
-            if (recaps.isEmpty) {
-              return ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                children: const [
-                  SizedBox(height: 100),
-                  Center(child: Text('Belum ada rekap. Tekan + untuk mulai.')),
-                ],
-              );
-            }
-            return ListView.separated(
-              physics: const AlwaysScrollableScrollPhysics(),
-              itemCount: recaps.length,
-              separatorBuilder: (_, __) => const Divider(height: 1),
-              itemBuilder: (context, i) {
-                final r = recaps[i];
-                final positif = r.netEarning >= 0;
-                return ListTile(
-                  title: Text(dateFmt.format(r.tanggal)),
-                  subtitle: Text(
-                    'Cash Akhir: ${currency.format(r.cashAkhir)}  ·  Saldo App: ${currency.format(r.saldoAkhirApp)}',
-                  ),
-                  trailing: Text(
-                    (positif ? '+' : '') + currency.format(r.netEarning),
-                    style: TextStyle(
-                      color:
-                          positif ? Colors.green.shade700 : Colors.red.shade700,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  onTap: () async {
-                    await Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => DailyRecapDetailScreen(recapId: r.id),
-                      ),
-                    );
-                    ref.invalidate(recapsProvider);
-                  },
-                );
-              },
-            );
-          },
-        ),
-      ),
-      // Halaman 2: Laporan Periodik & Ekspor
-      const ReportScreen(),
-      // Halaman 3: Modul Keuangan & Motor
-      const FinanceHomeScreen(),
+    const List<Widget> pages = [
+      // Halaman 0: Dashboard Eksekutif (100% Ledger)
+      DashboardScreen(),
+      // Halaman 1: Audit Kas (Pengganti Rekap Harian — Keputusan 1 Des 2026)
+      CashAuditScreen(),
+      // Halaman 2: Laporan Periodik & Ekspor (100% Ledger)
+      ReportScreen(),
+      // Halaman 3: Modul Keuangan & Kendaraan (Satu Jalur Transaksi)
+      FinanceHomeScreen(),
       // Halaman 4: Profil & Keamanan
-      const ProfileScreen(),
+      ProfileScreen(),
     ];
 
     return Scaffold(
@@ -164,14 +93,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           currentIndex == 0
               ? 'Dashboard Eksekutif'
               : (currentIndex == 1
-                  ? 'Personal Finance & Recap'
+                  ? 'Audit Kas'
                   : (currentIndex == 2
                       ? 'Laporan Bulanan & Ekspor'
                       : (currentIndex == 3
                           ? 'Keuangan & Kendaraan'
                           : 'Profil & Keamanan'))),
         ),
-        actions: (currentIndex == 0 || currentIndex == 3)
+        actions: (currentIndex == 0 || currentIndex == 1 || currentIndex == 3)
             ? [
                 IconButton(
                   icon: const Icon(Icons.refresh),
@@ -186,10 +115,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     );
                     try {
                       await SyncService.sync();
-                      ref.invalidate(recapsProvider);
-                      ref.invalidate(platformDistributionProvider);
                       ref.invalidate(monthSummaryProvider);
                       ref.invalidate(accountBalancesProvider);
+                      ref.invalidate(cashWalletSnapshotProvider);
+                      ref.invalidate(cashAuditsProvider);
                       ref.invalidate(dashboardLedgerProvider);
                       ref.invalidate(serviceDueProvider);
                       ref.invalidate(vehiclesProvider);
@@ -216,11 +145,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         currentIndex: currentIndex,
         onTap: (index) {
           ref.read(homeTabProvider.notifier).change(index);
-          // Segarkan data saat ganti tab agar dashboard & finance selalu up-to-date
-          ref.invalidate(recapsProvider);
-          ref.invalidate(platformDistributionProvider);
           ref.invalidate(syncStatusProvider);
-          if (index == 3) {
+          if (index == 0) {
+            ref.invalidate(dashboardLedgerProvider);
+            ref.invalidate(accountBalancesProvider);
+            ref.invalidate(goalsProvider);
+          } else if (index == 1) {
+            ref.invalidate(cashWalletSnapshotProvider);
+            ref.invalidate(cashAuditsProvider);
+            ref.invalidate(accountBalancesProvider);
+          } else if (index == 3) {
             ref.invalidate(monthSummaryProvider);
             ref.invalidate(accountBalancesProvider);
             ref.invalidate(dashboardLedgerProvider);
@@ -236,9 +170,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             label: 'Dashboard',
           ),
           BottomNavigationBarItem(
-            icon: Icon(Icons.list_alt_outlined),
-            activeIcon: Icon(Icons.list_alt),
-            label: 'Rekap Harian',
+            icon: Icon(Icons.fact_check_outlined),
+            activeIcon: Icon(Icons.fact_check),
+            label: 'Audit Kas',
           ),
           BottomNavigationBarItem(
             icon: Icon(Icons.assessment_outlined),
@@ -257,21 +191,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           ),
         ],
       ),
-      floatingActionButton: currentIndex == 1
-          ? FloatingActionButton.extended(
-              icon: const Icon(Icons.add),
-              label: const Text('Rekap Hari Ini'),
-              onPressed: () async {
-                await Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) =>
-                          const DailyRecapDetailScreen(recapId: null)),
-                );
-                ref.invalidate(recapsProvider);
-              },
-            )
-          : null,
     );
   }
 }

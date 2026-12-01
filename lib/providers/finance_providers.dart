@@ -6,6 +6,9 @@ import '../models/service_record.dart';
 import '../models/vehicle.dart';
 import '../models/vehicle_log.dart';
 import '../models/goal.dart';
+import '../models/cash_audit.dart';
+import '../services/cash_audit_service.dart';
+import '../services/category_service.dart';
 import '../services/goal_service.dart';
 import '../services/finance_report_service.dart';
 import '../services/ledger_service.dart';
@@ -15,9 +18,38 @@ final ledgerServiceProvider = Provider<LedgerService>((ref) {
   return LedgerService();
 });
 
+final categoryServiceProvider = Provider<CategoryService>((ref) {
+  return CategoryService();
+});
+
+final allCategoriesByGroupProvider =
+    FutureProvider<Map<String, List<String>>>((ref) async {
+  final service = ref.watch(categoryServiceProvider);
+  return service.getAllCategoriesByGroup();
+});
+
+final cashAuditServiceProvider = Provider<CashAuditService>((ref) {
+  return CashAuditService();
+});
+
+final cashAuditsProvider = FutureProvider<List<CashAudit>>((ref) async {
+  final service = ref.watch(cashAuditServiceProvider);
+  return service.getAuditHistory();
+});
+
+final cashWalletSnapshotProvider =
+    FutureProvider<({String accountId, String name, int balance})?>((ref) async {
+  final service = ref.watch(cashAuditServiceProvider);
+  return service.getCashWalletSnapshot();
+});
+
 final financeReportServiceProvider = Provider<FinanceReportService>((ref) {
   final ledger = ref.watch(ledgerServiceProvider);
-  return FinanceReportService(ledgerService: ledger);
+  final categories = ref.watch(categoryServiceProvider);
+  return FinanceReportService(
+    ledgerService: ledger,
+    categoryService: categories,
+  );
 });
 
 // Accounts

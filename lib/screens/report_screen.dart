@@ -7,7 +7,6 @@ import 'package:path_provider/path_provider.dart';
 import '../providers/recap_providers.dart';
 import '../providers/finance_providers.dart';
 import '../services/finance_report_service.dart';
-import '../models/daily_recap.dart';
 import '../models/saldo_mutation.dart';
 import 'home_screen.dart' show currency;
 
@@ -23,7 +22,6 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
   late DateTime _endDate;
 
   bool _isLoading = true;
-  List<DailyRecap> _recaps = [];
   LedgerPeriodReport? _ledgerReport;
   Map<String, double> _platformData = {};
   String? _error;
@@ -48,14 +46,12 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
     try {
       final service = ref.read(recapServiceProvider);
       final reportService = ref.read(financeReportServiceProvider);
-      final recaps = await service.getRecapsInPeriod(_startDate, _endDate);
       final ledgerReport =
           await reportService.getPeriodReport(_startDate, _endDate);
       final selectedAcc = ref.read(selectedAccountProvider);
       final mutations =
           await service.getWalletMutations(selectedAcc, _startDate, _endDate);
       setState(() {
-        _recaps = recaps;
         _ledgerReport = ledgerReport;
         _platformData = ledgerReport.incomeByCategory;
         _mutations = mutations;
@@ -119,45 +115,44 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
 
   Future<void> _exportToCSV() async {
     try {
-      final service = ref.read(recapServiceProvider);
+      final ledgerService = ref.read(ledgerServiceProvider);
+      final accounts = await ledgerService.getAccounts();
+      final accNames = {for (final a in accounts) a.id: a.name};
+      final txs = await ledgerService.getTransactions(
+        startDate: _startDate,
+        endDate: _endDate,
+      );
 
-      // 1. Generate CSV Data
+      String esc(String? v) => (v ?? '').replaceAll('"', '""');
+
+      // 1. Generate CSV Data (100% berbasis Ledger)
       final csv = StringBuffer();
 
-      // Section 1: Ringkasan Harian
-      csv.writeln('"LAPORAN RINGKASAN HARIAN"');
-      csv.writeln(
-          '"Tanggal","Cash Awal","Saldo Awal","Total Pemasukan","Total Pengeluaran","Laba Bersih","Jarak Tempuh (KM)","BBM Terpakai (L)","Status"');
-      for (var r in _recaps) {
-        final dateStr = DateFormat('yyyy-MM-dd').format(r.tanggal);
-        csv.writeln(
-            '"$dateStr","${r.cashAwal}","${r.saldoAwalApp}","${r.totalIncome}","${r.totalExpense}","${r.netEarning}","${r.jarakTempuh}","${r.literTerpakai}","${r.status}"');
+      // Section 1: Ringkasan Arus Kas Harian
+      csv.writeln('"LAPORAN RINGKASAN HARIAN (LEDGER)"');
+      csv.writeln('"Tanggal","Total Pemasukan","Total Pengeluaran","Laba Bersih"');
+      final dailyPoints = _ledgerReport?.dailyPoints ?? const [];
+      for (final p in dailyPoints) {
+        final dateStr = DateFormat('yyyy-MM-dd').format(p.date);
+        csv.writeln('"$dateStr","${p.income}","${p.expense}","${p.net}"');
       }
 
       csv.writeln();
       csv.writeln();
 
-      // Section 2: Detail Transaksi
-      csv.writeln('"LAPORAN DETAIL TRANSAKSI"');
+      // Section 2: Detail Transaksi Ledger
+      csv.writeln('"LAPORAN DETAIL TRANSAKSI (LEDGER)"');
       csv.writeln(
-          '"Tanggal","Urutan","Platform/Keterangan","Tipe","Income","Expense","Cust Pay","Cust Change","Deduct Cash App","Saldo Top Up","Remark"');
+          '"Tanggal","Jenis","Kategori","Dompet Sumber","Dompet Tujuan","Nominal","Status","Catatan"');
 
-      final rawOrders =
-          await service.getRawOrdersInPeriod(_startDate, _endDate);
-      for (var o in rawOrders) {
-        final dateStr = o['recap_tanggal'] ?? '';
-        final urutan = o['urutan'] ?? '';
-        final type = o['type'] ?? '';
-        final platform = o['platform'] ?? o['keterangan'] ?? '';
-        final income = o['income'] ?? 0;
-        final expense = o['expense'] ?? 0;
-        final custPay = o['cust_pay'] ?? 0;
-        final custChange = o['cust_change'] ?? 0;
-        final deductCashApp = o['deduct_cash_app'] ?? 0;
-        final saldoTopUp = o['saldo_top_up'] ?? 0;
-        final remark = o['remark'] ?? '';
+      for (final t in txs) {
+        final dateStr = DateFormat('yyyy-MM-dd').format(t.tanggal);
+        final fromName = accNames[t.accountId] ?? t.accountId;
+        final toName = t.toAccountId != null
+            ? (accNames[t.toAccountId!] ?? t.toAccountId!)
+            : '';
         csv.writeln(
-            '"$dateStr","$urutan","$platform","$type","$income","$expense","$custPay","$custChange","$deductCashApp","$saldoTopUp","$remark"');
+            '"$dateStr","${esc(t.kind)}","${esc(t.category)}","${esc(fromName)}","${esc(toName)}","${t.amount}","${esc(t.status)}","${esc(t.note)}"');
       }
 
       // 2. Save file to Downloads folder

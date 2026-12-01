@@ -3,16 +3,72 @@
 
 const List<String> kActivityOrder = <String>['kanvasing', 'ojol', 'pribadi'];
 
-/// Kategori pemasukan baku untuk deteksi Hasil Kerja (Tahap 1 Poin J & Tahap 2 Poin 3).
+/// Kategori pemasukan baku untuk deteksi Hasil Kerja (Tahap 1 Poin J & Keputusan 1 Des 2026).
 const List<String> kStandardIncomeCategories = <String>[
   'Gaji pokok',
   'Insentif sales',
-  'Penghasilan ojol',
-  'Lainnya',
+  'Ojol ShopeeFood',
+  'Ojol Grab',
+  'Tip ojol',
 ];
+
+/// Nama-nama kelompok kategori transaksi satu jalur (Keputusan Pemilik 1 Des 2026).
+class CategoryGroups {
+  static const String pemasukanKerja = 'Pemasukan kerja';
+  static const String biayaKendaraan = 'Biaya kendaraan';
+  static const String pribadi = 'Pribadi';
+  static const String khusus = 'Khusus';
+
+  static const List<String> allGroups = <String>[
+    pemasukanKerja,
+    biayaKendaraan,
+    pribadi,
+    khusus,
+  ];
+
+  static const Map<String, List<String>> defaultCategories = <String, List<String>>{
+    pemasukanKerja: <String>[
+      'Gaji pokok',
+      'Insentif sales',
+      'Ojol ShopeeFood',
+      'Ojol Grab',
+      'Tip ojol',
+    ],
+    biayaKendaraan: <String>[
+      'BBM',
+      'Servis',
+      'Parkir/Tol',
+    ],
+    pribadi: <String>[
+      'Belanja',
+      'Makan',
+      'Tagihan',
+      'Lain-lain',
+    ],
+    khusus: <String>[
+      'Selisih kas',
+      'Bunga/denda hutang',
+      'Pembayaran hutang',
+    ],
+  };
+
+  /// Kelompok yang ditampilkan pada jenis transaksi tertentu.
+  static List<String> groupsForKind(String kind) {
+    if (kind == 'income') {
+      return const <String>[pemasukanKerja, pribadi, khusus];
+    }
+    if (kind == 'expense') {
+      return const <String>[biayaKendaraan, pribadi, khusus];
+    }
+    return const <String>[];
+  }
+}
 
 /// Kategori sistem untuk pelunasan hutang (dikecualikan dari Hasil Kerja & biaya operasional).
 const String kDebtPaymentCategory = 'Pembayaran hutang';
+
+/// Kategori sistem untuk Audit Kas (penyesuaian selisih kas fisik vs ledger).
+const String kCashDiffCategory = 'Selisih kas';
 
 /// Alokasi biaya kendaraan bersama (activity 'kendaraan') ke kanvasing/ojol/pribadi menurut km.
 /// Metode sisa terbesar: jumlah hasil SELALU sama dengan [totalCost].
@@ -78,13 +134,14 @@ class LedgerTx {
   });
 }
 
-/// Ringkasan Hasil Kerja berbasis kategori (Tahap 1 Poin J).
-/// Rumus: Gaji pokok + Insentif sales + Penghasilan ojol - Biaya kendaraan.
-/// Transfer dan Pembayaran hutang dikecualikan.
+/// Ringkasan Hasil Kerja berbasis kategori (Tahap 1 Poin J & Keputusan 1 Des 2026).
+/// Rumus: Pemasukan kerja (Gaji pokok + Insentif sales + Ojol + kategori kerja kustom) - Biaya kendaraan.
+/// Transfer, Selisih kas, dan Pembayaran hutang dikecualikan.
 class WorkResultSummary {
   final int gajiPokok;
   final int insentifSales;
   final int penghasilanOjol;
+  final int pemasukanKerjaLain;
   final int biayaKendaraan;
 
   const WorkResultSummary({
@@ -92,9 +149,11 @@ class WorkResultSummary {
     required this.insentifSales,
     required this.penghasilanOjol,
     required this.biayaKendaraan,
+    this.pemasukanKerjaLain = 0,
   });
 
-  int get totalPemasukanKerja => gajiPokok + insentifSales + penghasilanOjol;
+  int get totalPemasukanKerja =>
+      gajiPokok + insentifSales + penghasilanOjol + pemasukanKerjaLain;
   int get hasilKerjaBersih => totalPemasukanKerja - biayaKendaraan;
 }
 
@@ -103,15 +162,81 @@ bool isDebtPaymentCategory(String? category) {
   return category.trim().toLowerCase() == kDebtPaymentCategory.toLowerCase();
 }
 
+bool isCashDiffCategory(String? category) {
+  if (category == null) return false;
+  return category.trim().toLowerCase() == kCashDiffCategory.toLowerCase();
+}
+
+bool isVehicleCostCategory(
+  String? category, {
+  Set<String> customVehicleCategories = const <String>{},
+}) {
+  if (category == null) return false;
+  final cat = category.trim().toLowerCase();
+  if (cat.isEmpty) return false;
+  if (cat == 'bbm' ||
+      cat == 'servis' ||
+      cat == 'service' ||
+      cat == 'parkir/tol' ||
+      cat == 'parkir' ||
+      cat == 'tol' ||
+      cat.contains('bensin') ||
+      cat.contains('oli') ||
+      cat.contains('bengkel')) {
+    return true;
+  }
+  return customVehicleCategories.any((c) => c.trim().toLowerCase() == cat);
+}
+
+/// Memetakan kelompok/kategori ke nilai kolom `activity` yang sah terhadap CHECK constraint DB.
+/// Nilai DB: 'kanvasing' | 'ojol' | 'pribadi' | 'kendaraan'.
+String activityForCategoryGroup({
+  required String kind,
+  String? group,
+  String? category,
+}) {
+  if (kind == 'transfer') return 'pribadi';
+  final cat = (category ?? '').trim().toLowerCase();
+  if (group == CategoryGroups.biayaKendaraan || isVehicleCostCategory(cat)) {
+    return 'kendaraan';
+  }
+  if (group == CategoryGroups.pemasukanKerja) {
+    if (cat.contains('ojol')) return 'ojol';
+    return 'kanvasing';
+  }
+  if (group == CategoryGroups.pribadi || group == CategoryGroups.khusus) {
+    return 'pribadi';
+  }
+  if (cat.contains('ojol')) return 'ojol';
+  if (cat.contains('gaji') ||
+      cat.contains('gapok') ||
+      cat.contains('insentif') ||
+      cat.contains('sales')) {
+    return 'kanvasing';
+  }
+  return 'pribadi';
+}
+
 /// Menghitung Hasil Kerja murni dari ledger transaksi berdasarkan KATEGORI (bukan aktivitas semata).
 /// - Gaji pokok: kategori mengandung 'gaji' atau 'gapok'
-/// - Insentif sales: kategori mengandung 'insentif' (tanpa 'ojol') atau 'komisi'/'sales'
-/// - Penghasilan ojol: kategori mengandung 'ojol' atau (kategori kosong & activity == 'ojol')
-/// - Biaya kendaraan: hanya kind == 'expense' && activity == 'kendaraan' (transfer diabaikan)
-WorkResultSummary computeWorkResult(List<LedgerTx> txs) {
+/// - Insentif sales: kategori mengandung 'insentif' (tanpa 'ojol') atau 'komisi'/'sales'/'booster'
+/// - Penghasilan ojol: 'Ojol ShopeeFood', 'Ojol Grab', 'Tip ojol', atau mengandung 'ojol'
+/// - Pemasukan kerja kustom: kategori kustom yang ditambahkan di kelompok 'Pemasukan kerja'
+/// - Biaya kendaraan: hanya kind == 'expense' pada kategori kelompok 'Biaya kendaraan' (BBM, Servis, Parkir/Tol, kustom) atau activity == 'kendaraan' (transfer & kategori khusus diabaikan)
+WorkResultSummary computeWorkResult(
+  List<LedgerTx> txs, {
+  Set<String> customWorkIncomeCategories = const <String>{},
+  Set<String> customVehicleCostCategories = const <String>{},
+}) {
+  final customWorkLower =
+      customWorkIncomeCategories.map((e) => e.trim().toLowerCase()).toSet();
+  final customVehLower =
+      customVehicleCostCategories.map((e) => e.trim().toLowerCase()).toSet();
+
   int gajiPokok = 0;
   int insentifSales = 0;
   int penghasilanOjol = 0;
+  int pemasukanKerjaLain = 0;
   int biayaKendaraan = 0;
 
   for (final t in txs) {
@@ -119,7 +244,7 @@ WorkResultSummary computeWorkResult(List<LedgerTx> txs) {
     if (t.kind == 'transfer') continue;
 
     final cat = (t.category ?? '').trim().toLowerCase();
-    if (isDebtPaymentCategory(cat)) continue;
+    if (isDebtPaymentCategory(cat) || isCashDiffCategory(cat)) continue;
 
     if (t.kind == 'income') {
       if (cat.contains('gaji') || cat.contains('gapok')) {
@@ -131,16 +256,25 @@ WorkResultSummary computeWorkResult(List<LedgerTx> txs) {
           cat.contains('sales') ||
           cat.contains('booster')) {
         insentifSales += t.amount;
+      } else if (cat.isNotEmpty && customWorkLower.contains(cat)) {
+        pemasukanKerjaLain += t.amount;
       } else if (cat.isEmpty) {
-        // Fallback hanya bila kategori belum diisi
+        // Fallback hanya bila kategori belum diisi pada data lama
         if (t.activity == 'ojol') {
           penghasilanOjol += t.amount;
         } else if (t.activity == 'kanvasing') {
           insentifSales += t.amount;
         }
       }
-    } else if (t.kind == 'expense' && t.activity == 'kendaraan') {
-      biayaKendaraan += t.amount;
+    } else if (t.kind == 'expense') {
+      final isVeh = isVehicleCostCategory(
+            cat,
+            customVehicleCategories: customVehLower,
+          ) ||
+          t.activity == 'kendaraan';
+      if (isVeh) {
+        biayaKendaraan += t.amount;
+      }
     }
   }
 
@@ -148,6 +282,7 @@ WorkResultSummary computeWorkResult(List<LedgerTx> txs) {
     gajiPokok: gajiPokok,
     insentifSales: insentifSales,
     penghasilanOjol: penghasilanOjol,
+    pemasukanKerjaLain: pemasukanKerjaLain,
     biayaKendaraan: biayaKendaraan,
   );
 }

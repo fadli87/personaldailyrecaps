@@ -54,11 +54,36 @@ class LocalDb {
     final defaultWallets = [
       {'key': 'cash', 'name': 'Tunai', 'kind': 'cash', 'order': 1},
       {'key': 'bca_utama', 'name': 'BCA Utama', 'kind': 'bank', 'order': 2},
-      {'key': 'bca_cadangan', 'name': 'BCA Cadangan', 'kind': 'bank', 'order': 3},
-      {'key': 'shopeefood', 'name': 'ShopeeFood (ShopeePay)', 'kind': 'ewallet', 'order': 4},
-      {'key': 'grab_kredit', 'name': 'Grab Kredit', 'kind': 'ewallet', 'order': 5},
-      {'key': 'grab_tunai', 'name': 'Grab Tunai', 'kind': 'ewallet', 'order': 6},
-      {'key': 'grab_ovo', 'name': 'Grab OVO (OVO)', 'kind': 'ewallet', 'order': 7},
+      {
+        'key': 'bca_cadangan',
+        'name': 'BCA Cadangan',
+        'kind': 'bank',
+        'order': 3
+      },
+      {
+        'key': 'shopeefood',
+        'name': 'ShopeeFood (ShopeePay)',
+        'kind': 'ewallet',
+        'order': 4
+      },
+      {
+        'key': 'grab_kredit',
+        'name': 'Grab Kredit',
+        'kind': 'ewallet',
+        'order': 5
+      },
+      {
+        'key': 'grab_tunai',
+        'name': 'Grab Tunai',
+        'kind': 'ewallet',
+        'order': 6
+      },
+      {
+        'key': 'grab_ovo',
+        'name': 'Grab OVO (OVO)',
+        'kind': 'ewallet',
+        'order': 7
+      },
     ];
 
     for (final w in defaultWallets) {
@@ -79,16 +104,23 @@ class LocalDb {
       String? matchedId;
       for (final acc in existingName) {
         final n = (acc['name'] as String).toLowerCase();
-        if (key == 'cash' && (n == 'tunai' || n == 'cash' || n.contains('tunai (cash)')) && !n.contains('grab')) {
+        if (key == 'cash' &&
+            (n == 'tunai' || n == 'cash' || n.contains('tunai (cash)')) &&
+            !n.contains('grab')) {
           matchedId = acc['id'] as String;
           break;
-        } else if (key == 'bca_utama' && n.contains('bca') && !n.contains('cadangan')) {
+        } else if (key == 'bca_utama' &&
+            n.contains('bca') &&
+            !n.contains('cadangan')) {
           matchedId = acc['id'] as String;
           break;
-        } else if (key == 'bca_cadangan' && n.contains('bca') && n.contains('cadangan')) {
+        } else if (key == 'bca_cadangan' &&
+            n.contains('bca') &&
+            n.contains('cadangan')) {
           matchedId = acc['id'] as String;
           break;
-        } else if (key == 'shopeefood' && (n.contains('shopee') || n.contains('spay'))) {
+        } else if (key == 'shopeefood' &&
+            (n.contains('shopee') || n.contains('spay'))) {
           matchedId = acc['id'] as String;
           break;
         } else if (key == 'grab_kredit' && n.contains('grab kredit')) {
@@ -97,7 +129,8 @@ class LocalDb {
         } else if (key == 'grab_tunai' && n.contains('grab tunai')) {
           matchedId = acc['id'] as String;
           break;
-        } else if (key == 'grab_ovo' && (n.contains('ovo') || n.contains('grab ovo'))) {
+        } else if (key == 'grab_ovo' &&
+            (n.contains('ovo') || n.contains('grab ovo'))) {
           matchedId = acc['id'] as String;
           break;
         }
@@ -125,7 +158,7 @@ class LocalDb {
     final dbPath = join(docsDir.path, 'sf_daily_recap.db');
     return await openDatabase(
       dbPath,
-      version: 15,
+      version: 16,
       onOpen: (db) async {
         await _ensureDefensiveSchema(db);
       },
@@ -324,10 +357,12 @@ class LocalDb {
         if (oldVersion < 12) {
           await _addColumnIfMissing(db, 'accounts', 'wallet_key', 'TEXT');
           await _addColumnIfMissing(db, 'accounts', 'opening_date', 'TEXT');
-          await _addColumnIfMissing(db, 'accounts', 'opening_locked_at', 'TEXT');
+          await _addColumnIfMissing(
+              db, 'accounts', 'opening_locked_at', 'TEXT');
           await _addColumnIfMissing(db, 'transactions', 'source_type', 'TEXT');
           await _addColumnIfMissing(db, 'transactions', 'source_id', 'TEXT');
-          await db.execute('CREATE INDEX IF NOT EXISTS idx_transactions_source ON transactions(source_type, source_id)');
+          await db.execute(
+              'CREATE INDEX IF NOT EXISTS idx_transactions_source ON transactions(source_type, source_id)');
 
           // Re-create v_account_balance view to include wallet_key & opening_date filter
           await db.execute('DROP VIEW IF EXISTS v_account_balance');
@@ -483,7 +518,8 @@ class LocalDb {
     await _addColumnIfMissing(db, 'accounts', 'opening_locked_at', 'TEXT');
     await _addColumnIfMissing(db, 'transactions', 'source_type', 'TEXT');
     await _addColumnIfMissing(db, 'transactions', 'source_id', 'TEXT');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_transactions_source ON transactions(source_type, source_id)');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_transactions_source ON transactions(source_type, source_id)');
 
     // 2. View v_account_balance
     await db.execute('DROP VIEW IF EXISTS v_account_balance');
@@ -601,6 +637,27 @@ class LocalDb {
       )
     ''');
 
+    // 4. Tabel Audit Kas (Keputusan Pemilik 1 Des 2026 malam)
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS cash_audits (
+        id TEXT PRIMARY KEY,
+        tanggal TEXT NOT NULL,
+        physical_total INTEGER NOT NULL CHECK (physical_total >= 0),
+        ledger_total INTEGER NOT NULL,
+        diff INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('matched', 'adjusted')),
+        transaction_id TEXT,
+        denominations_json TEXT,
+        note TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT,
+        is_synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_cash_audits_tanggal ON cash_audits(tanggal DESC)');
+
     await _fixNonUuidGoalIds(db);
     await _seedDefaultWalletsIfEmpty(db);
     await _seedDefaultGoalIfEmpty(db);
@@ -643,7 +700,8 @@ class LocalDb {
           ..['is_synced'] = 0;
         await db.transaction((txn) async {
           await txn.insert('goal_accounts', newLink);
-          await txn.delete('goal_accounts', where: 'id = ?', whereArgs: [oldId]);
+          await txn
+              .delete('goal_accounts', where: 'id = ?', whereArgs: [oldId]);
         });
       }
     }
