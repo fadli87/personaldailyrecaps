@@ -1,3 +1,4 @@
+import 'package:uuid/uuid.dart';
 import '../models/goal.dart';
 import 'local_db.dart';
 import 'sync_service.dart';
@@ -22,7 +23,8 @@ class GoalService {
       );
       final linkedIds = linkedRows.map((e) => e['account_id'] as String).toList();
 
-      // Hitung current amount murni dari saldo ledger akun tertaut
+      // Hitung progres murni dari saldo ledger akun tertaut dikurangi baseline start_amount (AGY_RULES_goals.md)
+      final startAmount = (r['start_amount'] as num?)?.toInt() ?? 0;
       int currentAmount = 0;
       if (linkedIds.isNotEmpty) {
         final placeholders = List.filled(linkedIds.length, '?').join(',');
@@ -31,7 +33,9 @@ class GoalService {
           FROM v_account_balance 
           WHERE account_id IN ($placeholders)
         ''', linkedIds);
-        currentAmount = (balanceRows.first['total_bal'] as num?)?.toInt() ?? 0;
+        final rawBalance = (balanceRows.first['total_bal'] as num?)?.toInt() ?? 0;
+        final netProgress = rawBalance - startAmount;
+        currentAmount = netProgress > 0 ? netProgress : 0;
       }
 
       result.add(Goal.fromMap(r, linked: linkedIds, current: currentAmount));
@@ -54,15 +58,40 @@ class GoalService {
         await txn.update('goals', data, where: 'id = ?', whereArgs: [goal.id]);
       }
 
-      // Update linked accounts
-      await txn.delete('goal_accounts', where: 'goal_id = ?', whereArgs: [goal.id]);
-      for (final accId in linkedAccountIds) {
-        await txn.insert('goal_accounts', {
-          'id': '${goal.id}_$accId',
-          'goal_id': goal.id,
-          'account_id': accId,
-          'created_at': now,
-        });
+      // Update linked accounts tanpa mengganti ID yang sudah tertaut dan antrekan yang dicabut
+      final existingLinks = await txn.query(
+        'goal_accounts',
+        where: 'goal_id = ?',
+        whereArgs: [goal.id],
+      );
+      final targetSet = linkedAccountIds.toSet();
+      final existingAccIds = <String>{};
+
+      for (final row in existingLinks) {
+        final linkId = row['id'] as String;
+        final accId = row['account_id'] as String;
+        if (!targetSet.contains(accId)) {
+          await txn.delete('goal_accounts', where: 'id = ?', whereArgs: [linkId]);
+          await txn.insert('pending_deletions', {
+            'table_name': 'goal_accounts',
+            'record_id': linkId,
+          });
+        } else {
+          existingAccIds.add(accId);
+        }
+      }
+
+      const uuid = Uuid();
+      for (final accId in targetSet) {
+        if (!existingAccIds.contains(accId)) {
+          await txn.insert('goal_accounts', {
+            'id': uuid.v4(),
+            'goal_id': goal.id,
+            'account_id': accId,
+            'created_at': now,
+            'is_synced': 0,
+          });
+        }
       }
     });
 
@@ -84,11 +113,6 @@ class GoalService {
         where: 'id = ?',
         whereArgs: [id],
       );
-
-      await txn.insert('pending_deletions', {
-        'table_name': 'goals',
-        'record_id': id,
-      });
     });
 
     Future.microtask(() => SyncService.sync());

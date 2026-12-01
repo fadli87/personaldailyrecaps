@@ -89,6 +89,7 @@ class Account {
     required String kind,
     String? walletKey,
     int openingBalance = 0,
+    DateTime? openingDate,
     bool isActive = true,
     int sortOrder = 0,
   }) {
@@ -99,6 +100,7 @@ class Account {
       kind: kind,
       walletKey: walletKey,
       openingBalance: openingBalance,
+      openingDate: openingDate,
       isActive: isActive,
       sortOrder: sortOrder,
       createdAt: now,

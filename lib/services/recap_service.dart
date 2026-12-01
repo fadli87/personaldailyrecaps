@@ -226,7 +226,7 @@ class RecapService {
       // SOFT-DELETE TRANSAKSI LEDGER DENGAN SOURCE_TYPE = 'order' & SOURCE_ID = id (ATURAN A)
       final linkedTxs = await txn.query(
         'transactions',
-        where: 'source_type = "order" AND source_id = ? AND deleted_at IS NULL',
+        where: "source_type = 'order' AND source_id = ? AND deleted_at IS NULL",
         whereArgs: [id],
       );
 
@@ -301,7 +301,7 @@ class RecapService {
     // SOFT-DELETE TRANSAKSI LAMA TERLEBIH DAHULU (ATURAN A)
     final existingTxs = await txn.query(
       'transactions',
-      where: 'source_type = "order" AND source_id = ? AND deleted_at IS NULL',
+      where: "source_type = 'order' AND source_id = ? AND deleted_at IS NULL",
       whereArgs: [orderId],
     );
     for (final oldTx in existingTxs) {
@@ -328,7 +328,7 @@ class RecapService {
         'amount': order.income.round(),
         'account_id': matchedAccountId,
         'pool': 'utama',
-        'activity': 'pekerjaan',
+        'activity': 'ojol',
         'category': 'Setoran ojol',
         'source_type': 'order',
         'source_id': orderId,
@@ -350,7 +350,7 @@ class RecapService {
         'amount': order.expense.round(),
         'account_id': matchedAccountId,
         'pool': 'utama',
-        'activity': isBbm ? 'kendaraan' : 'pekerjaan',
+        'activity': isBbm ? 'kendaraan' : 'ojol',
         'category': isBbm ? 'BBM' : 'Operasional ojol',
         'source_type': 'order',
         'source_id': orderId,
@@ -371,7 +371,7 @@ class RecapService {
         'amount': order.deductCashApp.round(),
         'account_id': matchedAccountId,
         'pool': 'utama',
-        'activity': 'pekerjaan',
+        'activity': 'ojol',
         'category': 'Potongan saldo aplikasi',
         'source_type': 'order',
         'source_id': orderId,
@@ -393,7 +393,7 @@ class RecapService {
           'amount': order.custPay.round(),
           'account_id': cashAccountId,
           'pool': 'utama',
-          'activity': 'pekerjaan',
+          'activity': 'ojol',
           'category': 'Uang bayar pelanggan',
           'source_type': 'order',
           'source_id': orderId,
@@ -413,7 +413,7 @@ class RecapService {
           'amount': order.custChange.round(),
           'account_id': cashAccountId,
           'pool': 'utama',
-          'activity': 'pekerjaan',
+          'activity': 'ojol',
           'category': 'Kembalian pelanggan',
           'source_type': 'order',
           'source_id': orderId,
@@ -447,7 +447,7 @@ class RecapService {
             'to_account_id': matchedAccountId,
             'pool': 'utama',
             'to_pool': 'utama',
-            'activity': 'pekerjaan',
+            'activity': 'pribadi',
             'category': 'Top Up Dompet',
             'source_type': 'order',
             'source_id': orderId,
@@ -549,7 +549,8 @@ class RecapService {
       // Soft-delete transaksi tip & insentif lama untuk rekap ini
       final oldExtras = await txn.query(
         'transactions',
-        where: '(source_type = "tip" OR source_type = "insentif") AND source_id = ? AND deleted_at IS NULL',
+        where:
+            "(source_type = 'tip' OR source_type = 'insentif') AND source_id = ? AND deleted_at IS NULL",
         whereArgs: [dailyRecapId],
       );
       for (final oldTx in oldExtras) {
@@ -584,7 +585,7 @@ class RecapService {
               'amount': tip.round(),
               'account_id': tipAccounts.first['id'] as String,
               'pool': 'utama',
-              'activity': 'pekerjaan',
+              'activity': 'ojol',
               'category': 'Tip ojol',
               'source_type': 'tip',
               'source_id': dailyRecapId,
@@ -616,7 +617,7 @@ class RecapService {
               'amount': insentif.round(),
               'account_id': insAccounts.first['id'] as String,
               'pool': 'utama',
-              'activity': 'pekerjaan',
+              'activity': 'ojol',
               'category': 'Insentif ojol',
               'source_type': 'insentif',
               'source_id': dailyRecapId,
@@ -745,23 +746,13 @@ class RecapService {
     if (walletIdentifier == 'bca') targetWalletKey = WalletKeys.bcaUtama;
     if (walletIdentifier == 'cash') targetWalletKey = WalletKeys.cash;
 
-    // 2. Temukan akun di database berdasarkan ID atau wallet_key
-    List<Map<String, dynamic>> accountRows = await db.query(
+    // 2. Temukan akun di database berdasarkan ID atau wallet_key eksak (tanpa pencocokan nama)
+    final accountRows = await db.query(
       'accounts',
       where: 'deleted_at IS NULL AND (id = ? OR wallet_key = ?)',
       whereArgs: [walletIdentifier, targetWalletKey],
       limit: 1,
     );
-
-    // Fallback pencarian bila wallet_key belum terpasang (misal akun Tunai)
-    if (accountRows.isEmpty && targetWalletKey == WalletKeys.cash) {
-      accountRows = await db.query(
-        'accounts',
-        where:
-            'deleted_at IS NULL AND (LOWER(name) = "tunai" OR LOWER(name) LIKE "%tunai%")',
-        limit: 1,
-      );
-    }
 
     if (accountRows.isEmpty) {
       return [];

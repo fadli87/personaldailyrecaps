@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:uuid/uuid.dart';
 import 'ledger_schema.dart';
 
 class LocalDb {
@@ -73,7 +74,7 @@ class LocalDb {
       // Coba match akun lama berdasarkan nama yang cocok untuk pasang wallet_key
       final existingName = await db.query(
         'accounts',
-        where: 'deleted_at IS NULL AND (wallet_key IS NULL OR wallet_key = "")',
+        where: "deleted_at IS NULL AND (wallet_key IS NULL OR wallet_key = '')",
       );
       String? matchedId;
       for (final acc in existingName) {
@@ -124,7 +125,7 @@ class LocalDb {
     final dbPath = join(docsDir.path, 'sf_daily_recap.db');
     return await openDatabase(
       dbPath,
-      version: 14,
+      version: 15,
       onOpen: (db) async {
         await _ensureDefensiveSchema(db);
       },
@@ -451,7 +452,31 @@ class LocalDb {
     );
   }
 
+  static final RegExp _uuidRegex = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  static bool isValidUuid(String value) => _uuidRegex.hasMatch(value);
+
+  @visibleForTesting
+  static Future<void> ensureSchemaForTesting(Database db) async {
+    await _ensureDefensiveSchema(db);
+  }
+
   static Future<void> _ensureDefensiveSchema(Database db) async {
+    // 0. Tabel pelacakan kegagalan sinkronisasi lokal (tidak dikirim ke Supabase)
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_failures (
+        table_name TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        error_code TEXT,
+        error_message TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (table_name, record_id)
+      )
+    ''');
+
     // 1. Kolom baru di accounts & transactions
     await _addColumnIfMissing(db, 'accounts', 'wallet_key', 'TEXT');
     await _addColumnIfMissing(db, 'accounts', 'opening_date', 'TEXT');
@@ -531,9 +556,12 @@ class LocalDb {
         id TEXT PRIMARY KEY,
         goal_id TEXT NOT NULL,
         account_id TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        is_synced INTEGER NOT NULL DEFAULT 0
       )
     ''');
+    await _addColumnIfMissing(
+        db, 'goal_accounts', 'is_synced', 'INTEGER NOT NULL DEFAULT 0');
 
     await db.execute('''
       CREATE TABLE IF NOT EXISTS debts (
@@ -573,15 +601,60 @@ class LocalDb {
       )
     ''');
 
+    await _fixNonUuidGoalIds(db);
     await _seedDefaultWalletsIfEmpty(db);
     await _seedDefaultGoalIfEmpty(db);
+  }
+
+  /// Memperbaiki ID non-UUID lama (mis. 'goal_cb150r_default') agar valid terhadap tipe uuid Postgres.
+  static Future<void> _fixNonUuidGoalIds(Database db) async {
+    const uuid = Uuid();
+    final now = DateTime.now().toIso8601String();
+
+    final goals = await db.query('goals');
+    for (final g in goals) {
+      final oldId = g['id'] as String;
+      if (!isValidUuid(oldId)) {
+        final newId = uuid.v4();
+        final newGoal = Map<String, dynamic>.from(g)
+          ..['id'] = newId
+          ..['updated_at'] = now
+          ..['is_synced'] = 0;
+        await db.transaction((txn) async {
+          await txn.insert('goals', newGoal);
+          await txn.update(
+            'goal_accounts',
+            {'goal_id': newId, 'is_synced': 0},
+            where: 'goal_id = ?',
+            whereArgs: [oldId],
+          );
+          await txn.delete('goals', where: 'id = ?', whereArgs: [oldId]);
+        });
+      }
+    }
+
+    final links = await db.query('goal_accounts');
+    for (final l in links) {
+      final oldId = l['id'] as String;
+      if (!isValidUuid(oldId)) {
+        final newId = uuid.v4();
+        final newLink = Map<String, dynamic>.from(l)
+          ..['id'] = newId
+          ..['is_synced'] = 0;
+        await db.transaction((txn) async {
+          await txn.insert('goal_accounts', newLink);
+          await txn.delete('goal_accounts', where: 'id = ?', whereArgs: [oldId]);
+        });
+      }
+    }
   }
 
   static Future<void> _seedDefaultGoalIfEmpty(Database db) async {
     final existing = await db.query('goals', where: 'deleted_at IS NULL');
     if (existing.isEmpty) {
+      const uuid = Uuid();
       final now = DateTime.now().toIso8601String();
-      const goalId = 'goal_cb150r_default';
+      final goalId = uuid.v4();
       await db.insert('goals', {
         'id': goalId,
         'name': 'Ambil Motor CB150R',
@@ -605,10 +678,11 @@ class LocalDb {
         final wKey = a['wallet_key'] as String?;
         if (wKey == 'bca_utama' || wKey == 'cash' || wKey == 'bca_cadangan') {
           await db.insert('goal_accounts', {
-            'id': '${goalId}_$accId',
+            'id': uuid.v4(),
             'goal_id': goalId,
             'account_id': accId,
             'created_at': now,
+            'is_synced': 0,
           });
         }
       }

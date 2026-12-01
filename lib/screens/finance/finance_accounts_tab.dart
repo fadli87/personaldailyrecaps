@@ -439,7 +439,7 @@ class FinanceAccountsTab extends ConsumerWidget {
                   await ledgerService.reconcile(account.id, actual);
 
                   ref.invalidate(accountBalancesProvider);
-                  ref.invalidate(poolBalancesProvider);
+                  ref.invalidate(dashboardLedgerProvider);
                   ref.invalidate(monthSummaryProvider);
                   ref.invalidate(transactionsProvider);
 

@@ -22,10 +22,6 @@ class VehicleLogSheet extends ConsumerStatefulWidget {
 class _VehicleLogSheetState extends ConsumerState<VehicleLogSheet> {
   final _formKey = GlobalKey<FormState>();
   final _odoEndController = TextEditingController();
-  final _kmKanvasingController = TextEditingController();
-  final _kmOjolController = TextEditingController();
-  final _kmPribadiController = TextEditingController();
-  final _jamOnlineOjolController = TextEditingController();
   final _noteController = TextEditingController();
 
   late DateTime _tanggal;
@@ -39,16 +35,9 @@ class _VehicleLogSheetState extends ConsumerState<VehicleLogSheet> {
       final l = widget.existingLog!;
       _tanggal = l.tanggal;
       _odoEndController.text = l.odoEnd.toStringAsFixed(1);
-      _kmKanvasingController.text = l.kmKanvasing.toStringAsFixed(1);
-      _kmOjolController.text = l.kmOjol.toStringAsFixed(1);
-      _kmPribadiController.text = l.kmPribadi.toStringAsFixed(1);
-      _jamOnlineOjolController.text = l.jamOnlineOjol?.toStringAsFixed(1) ?? '';
       _noteController.text = l.note ?? '';
     } else {
       _tanggal = DateTime.now();
-      _kmKanvasingController.text = '0';
-      _kmOjolController.text = '0';
-      _kmPribadiController.text = '0';
     }
     _loadPreviousOdometer();
   }
@@ -69,10 +58,6 @@ class _VehicleLogSheetState extends ConsumerState<VehicleLogSheet> {
   @override
   void dispose() {
     _odoEndController.dispose();
-    _kmKanvasingController.dispose();
-    _kmOjolController.dispose();
-    _kmPribadiController.dispose();
-    _jamOnlineOjolController.dispose();
     _noteController.dispose();
     super.dispose();
   }

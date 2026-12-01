@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../logic/ledger_math.dart';
 import '../../models/ledger_transaction.dart';
 import '../../providers/finance_providers.dart';
 
@@ -10,14 +11,12 @@ class TransactionFormSheet extends ConsumerStatefulWidget {
   final LedgerTransaction? existingTransaction;
   final String? initialKind;
   final String? initialActivity;
-  final String? initialPool;
 
   const TransactionFormSheet({
     super.key,
     this.existingTransaction,
     this.initialKind,
     this.initialActivity,
-    this.initialPool,
   });
 
   @override
@@ -35,8 +34,6 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
   late DateTime _tanggal;
   String? _accountId;
   String? _toAccountId;
-  late String _pool; // utama, tambahan
-  String? _toPool; // utama, tambahan
   late String _activity; // kanvasing, ojol, pribadi, kendaraan
   String? _vehicleId;
   bool _isPending = false;
@@ -52,8 +49,6 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
       _amountController.text = tx.amount.toString();
       _accountId = tx.accountId;
       _toAccountId = tx.toAccountId;
-      _pool = tx.pool;
-      _toPool = tx.toPool;
       _activity = tx.activity;
       _vehicleId = tx.vehicleId;
       _categoryController.text = tx.category ?? '';
@@ -62,8 +57,6 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
     } else {
       _kind = widget.initialKind ?? 'income';
       _tanggal = DateTime.now();
-      _pool = widget.initialPool ?? 'utama';
-      _toPool = 'utama';
       _activity = widget.initialActivity ?? 'kanvasing';
       _loadLastPreferences();
     }
@@ -74,11 +67,12 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
     if (!mounted) return;
     setState(() {
       _accountId ??= prefs.getString('last_ledger_account_id');
-      if (widget.initialPool == null) {
-        _pool = prefs.getString('last_ledger_pool') ?? _pool;
-      }
       if (widget.initialActivity == null) {
-        _activity = prefs.getString('last_ledger_activity') ?? _activity;
+        final savedAct = prefs.getString('last_ledger_activity') ?? _activity;
+        _activity = const ['kanvasing', 'ojol', 'pribadi', 'kendaraan']
+                .contains(savedAct)
+            ? savedAct
+            : 'kanvasing';
       }
       _vehicleId = prefs.getString('last_ledger_vehicle_id');
     });
@@ -142,20 +136,19 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
     }
 
     if (_kind == 'transfer') {
-      if (_toAccountId == null || _toPool == null) {
+      if (_toAccountId == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Pilih rekening dan kas tujuan transfer.'),
+            content: Text('Pilih rekening tujuan transfer.'),
             backgroundColor: Colors.red,
           ),
         );
         return;
       }
-      if (_accountId == _toAccountId && _pool == _toPool) {
+      if (_accountId == _toAccountId) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text(
-                'Rekening dan kas tujuan tidak boleh sama persis dengan sumber.'),
+            content: Text('Rekening tujuan tidak boleh sama dengan sumber.'),
             backgroundColor: Colors.red,
           ),
         );
@@ -174,9 +167,9 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
               amount: rawAmount,
               accountId: _accountId!,
               toAccountId: _kind == 'transfer' ? _toAccountId : null,
-              pool: _pool,
-              toPool: _kind == 'transfer' ? _toPool : null,
-              activity: _kind == 'transfer' ? 'kendaraan' : _activity,
+              pool: 'utama',
+              toPool: _kind == 'transfer' ? 'utama' : null,
+              activity: _kind == 'transfer' ? 'pribadi' : _activity,
               category: _categoryController.text.trim().isEmpty
                   ? null
                   : _categoryController.text.trim(),
@@ -194,9 +187,9 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
               amount: rawAmount,
               accountId: _accountId!,
               toAccountId: _kind == 'transfer' ? _toAccountId : null,
-              pool: _pool,
-              toPool: _kind == 'transfer' ? _toPool : null,
-              activity: _kind == 'transfer' ? 'kendaraan' : _activity,
+              pool: 'utama',
+              toPool: _kind == 'transfer' ? 'utama' : null,
+              activity: _kind == 'transfer' ? 'pribadi' : _activity,
               category: _categoryController.text.trim().isEmpty
                   ? null
                   : _categoryController.text.trim(),
@@ -220,7 +213,6 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
       if (_accountId != null) {
         await prefs.setString('last_ledger_account_id', _accountId!);
       }
-      await prefs.setString('last_ledger_pool', _pool);
       await prefs.setString('last_ledger_activity', _activity);
       if (_vehicleId != null) {
         await prefs.setString('last_ledger_vehicle_id', _vehicleId!);
@@ -228,9 +220,11 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
 
       // Segarkan provider terkait
       ref.invalidate(accountBalancesProvider);
-      ref.invalidate(poolBalancesProvider);
+      ref.invalidate(dashboardLedgerProvider);
       ref.invalidate(monthSummaryProvider);
       ref.invalidate(transactionsProvider);
+      ref.invalidate(goalsProvider);
+      ref.invalidate(syncStatusProvider);
 
       if (mounted) {
         Navigator.pop(context, true);
@@ -484,21 +478,30 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                     Expanded(
                       flex: 5,
                       child: DropdownButtonFormField<String>(
-                        value: _activity,
+                        value: const ['kanvasing', 'ojol', 'kendaraan', 'pribadi']
+                                .contains(_activity)
+                            ? _activity
+                            : 'kanvasing',
                         decoration: InputDecoration(
                           labelText: 'Aktivitas',
                           border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(12)),
                         ),
                         items: const [
-                          DropdownMenuItem(value: 'pekerjaan', child: Text('Pekerjaan / Hasil Kerja')),
+                          DropdownMenuItem(
+                              value: 'kanvasing',
+                              child: Text('Pekerjaan / Sales')),
+                          DropdownMenuItem(
+                              value: 'ojol', child: Text('Ojol')),
                           DropdownMenuItem(
                               value: 'kendaraan',
                               child: Text('Kendaraan (BBM/Servis)')),
-                          DropdownMenuItem(value: 'pribadi', child: Text('Pribadi / Lainnya')),
+                          DropdownMenuItem(
+                              value: 'pribadi',
+                              child: Text('Pribadi / Lainnya')),
                         ],
                         onChanged: (val) =>
-                            setState(() => _activity = val ?? 'pekerjaan'),
+                            setState(() => _activity = val ?? 'kanvasing'),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -518,6 +521,33 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                     ),
                   ],
                 ),
+                if (_kind == 'income') ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: kStandardIncomeCategories.map((cat) {
+                      final selected = _categoryController.text.trim().toLowerCase() ==
+                          cat.toLowerCase();
+                      return ChoiceChip(
+                        label: Text(cat, style: const TextStyle(fontSize: 12)),
+                        selected: selected,
+                        selectedColor: const Color(0xFFDCFCE7),
+                        onSelected: (_) {
+                          setState(() {
+                            _categoryController.text = cat;
+                            if (cat == 'Penghasilan ojol') {
+                              _activity = 'ojol';
+                            } else if (cat == 'Gaji pokok' ||
+                                cat == 'Insentif sales') {
+                              _activity = 'kanvasing';
+                            }
+                          });
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ],
                 const SizedBox(height: 16),
 
                 // Jika aktivitas Kendaraan -> Pilih Motor
@@ -540,7 +570,7 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                           border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(12)),
                           helperText:
-                              'Biaya motor akan dialokasikan menurut km aktivitas',
+                              'Dicatat sebagai biaya operasional kendaraan (BBM/Servis)',
                         ),
                         items: activeVehicles.map((v) {
                           return DropdownMenuItem(

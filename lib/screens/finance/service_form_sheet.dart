@@ -31,7 +31,6 @@ class _ServiceFormSheetState extends ConsumerState<ServiceFormSheet> {
   String? _selectedServiceItemId;
   bool _recordExpenseInLedger = true;
   String? _accountId;
-  String _pool = 'utama';
   bool _isLoading = false;
 
   @override
@@ -118,14 +117,14 @@ class _ServiceFormSheetState extends ConsumerState<ServiceFormSheet> {
             ? null
             : _noteController.text.trim(),
         accountId: (_recordExpenseInLedger && cost > 0) ? _accountId : null,
-        pool: (_recordExpenseInLedger && cost > 0) ? _pool : 'utama',
       );
 
       ref.invalidate(serviceDueProvider);
       ref.invalidate(accountBalancesProvider);
-      ref.invalidate(poolBalancesProvider);
+      ref.invalidate(dashboardLedgerProvider);
       ref.invalidate(monthSummaryProvider);
       ref.invalidate(transactionsProvider);
+      ref.invalidate(syncStatusProvider);
 
       if (mounted) {
         Navigator.pop(context, true);

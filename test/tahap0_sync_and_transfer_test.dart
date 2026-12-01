@@ -1,0 +1,394 @@
+import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sf_daily_recap/logic/ledger_math.dart';
+import 'package:sf_daily_recap/models/account.dart';
+import 'package:sf_daily_recap/models/debt.dart';
+import 'package:sf_daily_recap/models/goal.dart';
+import 'package:sf_daily_recap/models/ledger_transaction.dart';
+import 'package:sf_daily_recap/models/vehicle.dart';
+import 'package:sf_daily_recap/models/vehicle_log.dart';
+import 'package:sf_daily_recap/services/backup_service.dart';
+import 'package:sf_daily_recap/services/debt_service.dart';
+import 'package:sf_daily_recap/services/finance_report_service.dart';
+import 'package:sf_daily_recap/services/goal_service.dart';
+import 'package:sf_daily_recap/services/ledger_schema.dart';
+import 'package:sf_daily_recap/services/ledger_service.dart';
+import 'package:sf_daily_recap/services/local_db.dart';
+import 'package:sf_daily_recap/services/sync_service.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+void main() {
+  sqfliteFfiInit();
+
+  late Database db;
+  late LedgerService ledgerService;
+  late FinanceReportService reportService;
+  late GoalService goalService;
+  late DebtService debtService;
+  late Account bcaUtama;
+  late Account bcaCadangan;
+  late Account tunai;
+  late Vehicle aerox;
+
+  setUp(() async {
+    SyncService.clearColCacheForTesting();
+    db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    for (final s in ledgerSchemaStatements) {
+      await db.execute(s);
+    }
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS pending_deletions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        table_name TEXT NOT NULL,
+        record_id TEXT NOT NULL
+      )
+    ''');
+    await LocalDb.ensureSchemaForTesting(db);
+    LocalDb.setMockDatabase(db);
+
+    ledgerService = LedgerService();
+    reportService = FinanceReportService(ledgerService: ledgerService);
+    goalService = GoalService();
+    debtService = DebtService();
+
+    // Bersihkan seed default agar tes deterministik
+    await db.delete('goal_accounts');
+    await db.delete('goals');
+    await db.delete('accounts');
+
+    bcaUtama = Account.create(
+      name: 'BCA Utama',
+      kind: 'bank',
+      walletKey: 'bca_utama',
+      openingBalance: 1000000,
+    );
+    bcaCadangan = Account.create(
+      name: 'BCA Cadangan',
+      kind: 'bank',
+      walletKey: 'bca_cadangan',
+      openingBalance: 0,
+    );
+    tunai = Account.create(
+      name: 'Tunai',
+      kind: 'cash',
+      walletKey: 'cash',
+      openingBalance: 100000,
+    );
+    await ledgerService.saveAccount(bcaUtama);
+    await ledgerService.saveAccount(bcaCadangan);
+    await ledgerService.saveAccount(tunai);
+
+    aerox = Vehicle.create(name: 'Aerox', odoInitial: 1700);
+    await ledgerService.saveVehicle(aerox);
+  });
+
+  tearDown(() async {
+    LocalDb.setMockDatabase(null);
+    await db.close();
+  });
+
+  test('0.2 dua kali input Km Hari Ini untuk motor+tanggal sama mempertahankan id & tidak dobel',
+      () async {
+    final first = VehicleLog.create(
+      vehicleId: aerox.id,
+      tanggal: DateTime(2026, 11, 29),
+      odoEnd: 1809,
+      kmKanvasing: 25,
+    );
+    await ledgerService.saveVehicleLog(first);
+
+    final second = VehicleLog.create(
+      vehicleId: aerox.id,
+      tanggal: DateTime(2026, 11, 29),
+      odoEnd: 1835,
+      kmKanvasing: 51,
+    );
+    expect(second.id, isNot(equals(first.id)));
+    await ledgerService.saveVehicleLog(second);
+
+    final rows = await db.query(
+      'vehicle_logs',
+      where: 'vehicle_id = ? AND tanggal = ?',
+      whereArgs: [aerox.id, '2026-11-29'],
+    );
+    expect(rows.length, 1);
+    expect(rows.first['id'], first.id); // ID lama dipertahankan!
+    expect((rows.first['odo_end'] as num).toDouble(), 1835.0);
+    expect(rows.first['is_synced'], 0);
+
+    // Pastikan push mengirim onConflict = 'vehicle_id,tanggal'
+    String? capturedConflict;
+    final failed = await SyncService.pushTableWithAdapter(
+      db,
+      'vehicle_logs',
+      (table, data, onConflict) async {
+        capturedConflict = onConflict;
+      },
+    );
+    expect(failed, 0);
+    expect(capturedConflict, 'vehicle_id,tanggal');
+  });
+
+  test('0.3 & 0.4 satu transaksi ditolak server tidak memblokir transaksi lain dan mencatat detail error',
+      () async {
+    final tx1 = LedgerTransaction.create(
+      tanggal: DateTime(2026, 11, 30),
+      kind: 'income',
+      amount: 3961848,
+      accountId: bcaUtama.id,
+      activity: 'kanvasing',
+      category: 'Gapok',
+      note: 'gapok + booster',
+    );
+    final tx2Bad = LedgerTransaction.create(
+      tanggal: DateTime(2026, 11, 30),
+      kind: 'expense',
+      amount: 50000,
+      accountId: tunai.id,
+      activity: 'kendaraan',
+      category: 'BBM',
+      note: 'transaksi bermasalah',
+    );
+    final tx3 = LedgerTransaction.create(
+      tanggal: DateTime(2026, 11, 30),
+      kind: 'transfer',
+      amount: 200000,
+      accountId: bcaUtama.id,
+      toAccountId: tunai.id,
+      pool: 'utama',
+      toPool: 'utama',
+      note: 'tarik ATM',
+    );
+
+    await ledgerService.addTransaction(tx1);
+    await ledgerService.addTransaction(tx2Bad);
+    await ledgerService.addTransaction(tx3);
+
+    final pushedIds = <String>[];
+    final failedCount = await SyncService.pushTableWithAdapter(
+      db,
+      'transactions',
+      (table, data, onConflict) async {
+        if (data['id'] == tx2Bad.id) {
+          throw const PostgrestException(
+            message: 'Could not find column source_type',
+            code: 'PGRST204',
+            details: 'Bad Request',
+            hint: 'Run migration',
+          );
+        }
+        pushedIds.add(data['id'] as String);
+      },
+    );
+
+    expect(failedCount, 1);
+    expect(pushedIds, containsAll(<String>[tx1.id, tx3.id]));
+    expect(pushedIds, isNot(contains(tx2Bad.id)));
+
+    // Status jujur harus melaporkan 1 failure & 1 pending transaksi
+    final status = await SyncService.getSyncStatus(db);
+    expect(status.hasFailures, isTrue);
+    expect(status.failures.length, 1);
+    expect(status.failures.first.tableName, 'transactions');
+    expect(status.failures.first.recordId, tx2Bad.id);
+    expect(status.failures.first.errorCode, 'PGRST204');
+    expect(status.failures.first.errorMessage, contains('Could not find column source_type'));
+    expect(status.failures.first.errorMessage, contains('details=Bad Request'));
+    expect(status.failures.first.errorMessage, contains('hint=Run migration'));
+    expect(status.failures.first.attempts, 1);
+    expect(status.pendingByTable['transactions'], 1);
+
+    // Sync ulang setelah server diperbaiki -> tx2Bad berhasil & sync_failures bersih
+    final retryPushed = <String>[];
+    final failedRetry = await SyncService.pushTableWithAdapter(
+      db,
+      'transactions',
+      (table, data, onConflict) async {
+        retryPushed.add(data['id'] as String);
+      },
+    );
+    expect(failedRetry, 0);
+    expect(retryPushed, equals(<String>[tx2Bad.id])); // Tidak mengirim ulang tx1 & tx3!
+
+    final statusAfter = await SyncService.getSyncStatus(db);
+    expect(statusAfter.hasFailures, isFalse);
+    expect(statusAfter.pendingByTable.containsKey('transactions'), isFalse);
+  });
+
+  test('Tabel baru (goals, goal_accounts, debts, debt_entries, asset_valuations) masuk urutan FK & konversi bool benar',
+      () async {
+    // Verifikasi urutan FK
+    const order = SyncService.syncOrder;
+    expect(order.indexOf('accounts'), lessThan(order.indexOf('asset_valuations')));
+    expect(order.indexOf('accounts'), lessThan(order.indexOf('goal_accounts')));
+    expect(order.indexOf('goals'), lessThan(order.indexOf('goal_accounts')));
+    expect(order.indexOf('debts'), lessThan(order.indexOf('debt_entries')));
+    expect(order.indexOf('transactions'), lessThan(order.indexOf('debt_entries')));
+
+    // Simpan goal + debt + pembayaran debt
+    final goal = Goal.create(
+      name: 'Ambil Motor CB150R',
+      type: GoalType.savings,
+      targetAmount: 5000000,
+      targetDate: DateTime(2027, 2, 28),
+      showOnHome: true,
+    );
+    await goalService.saveGoal(goal, [bcaUtama.id, bcaCadangan.id]);
+
+    final debt = Debt.create(
+      name: 'Cicilan HP',
+      kind: DebtKind.cicilan,
+      totalOwed: 1500000,
+    );
+    await debtService.saveDebt(debt);
+    await debtService.payDebt(
+      debtId: debt.id,
+      amount: 300000,
+      sourceAccountId: bcaUtama.id,
+      date: DateTime(2026, 12, 1),
+      note: 'Cicilan 1',
+    );
+
+    final pushedGoals = <Map<String, dynamic>>[];
+    final pushedLinks = <Map<String, dynamic>>[];
+    final pushedDebts = <Map<String, dynamic>>[];
+    final pushedDebtEntries = <Map<String, dynamic>>[];
+
+    await SyncService.pushTableWithAdapter(db, 'goals', (t, d, oc) async {
+      pushedGoals.add(d);
+    });
+    await SyncService.pushTableWithAdapter(db, 'goal_accounts', (t, d, oc) async {
+      expect(oc, 'goal_id,account_id');
+      expect(LocalDb.isValidUuid(d['id'] as String), isTrue);
+      pushedLinks.add(d);
+    });
+    await SyncService.pushTableWithAdapter(db, 'debts', (t, d, oc) async {
+      pushedDebts.add(d);
+    });
+    await SyncService.pushTableWithAdapter(db, 'debt_entries', (t, d, oc) async {
+      pushedDebtEntries.add(d);
+    });
+
+    expect(pushedGoals.length, 1);
+    expect(pushedGoals.first['show_on_home'], isA<bool>());
+    expect(pushedGoals.first['show_on_home'], isTrue);
+    expect(pushedLinks.length, 2);
+    expect(pushedDebts.length, 1);
+    expect(pushedDebtEntries.length, 1);
+  });
+
+  test('Migrasi defensif memperbaiki ID non-UUID lama di goals & goal_accounts',
+      () async {
+    final now = DateTime.now().toIso8601String();
+    await db.insert('goals', {
+      'id': 'goal_cb150r_default',
+      'name': 'Ambil Motor CB150R',
+      'type': 'savings',
+      'target_amount': 5000000,
+      'start_amount': 0,
+      'start_date': '2026-11-29',
+      'show_on_home': 1,
+      'status': 'active',
+      'created_at': now,
+      'updated_at': now,
+      'is_synced': 1,
+    });
+    await db.insert('goal_accounts', {
+      'id': 'goal_cb150r_default_${bcaUtama.id}',
+      'goal_id': 'goal_cb150r_default',
+      'account_id': bcaUtama.id,
+      'created_at': now,
+      'is_synced': 1,
+    });
+
+    await LocalDb.ensureSchemaForTesting(db);
+
+    final goals = await db.query('goals');
+    final links = await db.query('goal_accounts');
+    expect(goals.length, 1);
+    expect(LocalDb.isValidUuid(goals.first['id'] as String), isTrue);
+    expect(goals.first['is_synced'], 0);
+    expect(links.length, 1);
+    expect(LocalDb.isValidUuid(links.first['id'] as String), isTrue);
+    expect(links.first['goal_id'], goals.first['id']);
+    expect(links.first['is_synced'], 0);
+  });
+
+  test('Transfer ke Dana Cadangan tidak disimpan sebagai kendaraan & tidak mengubah Biaya Kendaraan',
+      () async {
+    // 1. Biaya BBM asli Rp 50.000
+    await ledgerService.addTransaction(LedgerTransaction.create(
+      tanggal: DateTime(2026, 11, 30),
+      kind: 'expense',
+      amount: 50000,
+      accountId: tunai.id,
+      activity: 'kendaraan',
+      category: 'BBM',
+      vehicleId: aerox.id,
+    ));
+
+    // 2. Transfer ke BCA Cadangan Rp 500.000 (bahkan jika pemanggil sempat mengisi activity='kendaraan')
+    final transferTx = LedgerTransaction.create(
+      tanggal: DateTime(2026, 11, 30),
+      kind: 'transfer',
+      amount: 500000,
+      accountId: bcaUtama.id,
+      toAccountId: bcaCadangan.id,
+      pool: 'utama',
+      toPool: 'utama',
+      activity: 'kendaraan',
+      note: 'cadangan',
+    );
+    await ledgerService.addTransaction(transferTx);
+
+    // Cek nilai di database: transfer tidak boleh punya activity='kendaraan'
+    final savedRows = await db.query(
+      'transactions',
+      where: 'id = ?',
+      whereArgs: [transferTx.id],
+    );
+    expect(savedRows.length, 1);
+    expect(savedRows.first['activity'], isNot('kendaraan'));
+    expect(savedRows.first['vehicle_id'], isNull);
+
+    // Cek rumus sumVehicleCost & FinanceReportService: Biaya Kendaraan tetap Rp 50.000!
+    final summary = await reportService.getMonthSummary(DateTime(2026, 11, 1));
+    expect(summary.totalVehicleCost, 50000);
+
+    // Cek juga fungsi murni sumVehicleCost bila ada data lama transfer dengan activity='kendaraan'
+    final pureCost = sumVehicleCost([
+      const LedgerTx(kind: 'expense', amount: 50000, activity: 'kendaraan'),
+      const LedgerTx(kind: 'transfer', amount: 500000, activity: 'kendaraan'),
+      const LedgerTx(kind: 'income', amount: 100000, activity: 'kendaraan'),
+    ]);
+    expect(pureCost, 50000);
+  });
+
+  test('0.1 Ekspor cadangan lokal JSON memuat seluruh tabel lokal secara valid',
+      () async {
+    await ledgerService.addTransaction(LedgerTransaction.create(
+      tanggal: DateTime(2026, 11, 30),
+      kind: 'income',
+      amount: 100000,
+      accountId: tunai.id,
+      activity: 'ojol',
+    ));
+
+    final jsonStr = await BackupService.exportLocalBackupJson(db);
+    final decoded = jsonDecode(jsonStr) as Map<String, dynamic>;
+
+    expect(decoded['app'], 'sf_daily');
+    expect(decoded['exported_at'], isNotNull);
+    final tables = decoded['tables'] as Map<String, dynamic>;
+    final counts = decoded['counts'] as Map<String, dynamic>;
+
+    for (final t in SyncService.syncOrder) {
+      expect(tables.containsKey(t), isTrue, reason: 'Tabel $t wajib ada di backup JSON');
+    }
+    expect(tables.containsKey('pending_deletions'), isTrue);
+    expect(tables.containsKey('sync_failures'), isTrue);
+    expect(counts['accounts'], 3);
+    expect(counts['transactions'], 1);
+  });
+}

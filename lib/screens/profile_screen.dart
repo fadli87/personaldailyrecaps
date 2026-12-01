@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:sqflite/sqflite.dart';
 import '../providers/finance_providers.dart';
 import '../providers/recap_providers.dart';
+import '../services/backup_service.dart';
 import '../services/local_db.dart';
 import '../services/sync_service.dart';
 import 'pin_lock_screen.dart';
@@ -479,6 +480,33 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const CircleAvatar(
+                      backgroundColor: Color(0xFFFEF3C7),
+                      child: Icon(Icons.data_object_outlined,
+                          color: Color(0xFFD97706)),
+                    ),
+                    title: const Text(
+                      'Ekspor Cadangan Lokal (JSON)',
+                      style:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                    subtitle: const Text(
+                      'Simpan seluruh data lokal (transaksi, rekening, motor, target, hutang) dalam format JSON aman',
+                      style: TextStyle(fontSize: 12, color: Colors.black54),
+                    ),
+                    trailing: OutlinedButton(
+                      onPressed: _exportLocalBackupJson,
+                      style: OutlinedButton.styleFrom(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      child: const Text('JSON'),
+                    ),
+                  ),
+                  const Divider(height: 16),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const CircleAvatar(
                       backgroundColor: Color(0xFFEFF6FF),
                       child: Icon(Icons.backup_outlined, color: Colors.blue),
                     ),
@@ -586,11 +614,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                 '$successStr: Sinkronisasi data sukses (Supabase synced).');
                             ref.invalidate(recapsProvider);
                             ref.invalidate(platformDistributionProvider);
+                            ref.invalidate(syncStatusProvider);
+                            ref.invalidate(accountBalancesProvider);
+                            ref.invalidate(goalsProvider);
                             messenger.showSnackBar(
                               const SnackBar(
                                   content: Text('Sinkronisasi selesai dipicu')),
                             );
                           } catch (e) {
+                            ref.invalidate(syncStatusProvider);
                             final failStr =
                                 DateFormat('HH:mm:ss').format(DateTime.now());
                             ref
@@ -623,6 +655,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 12),
+                  _buildHonestSyncStatusCard(ref),
                   const SizedBox(height: 16),
                   SizedBox(
                     width: double.infinity,
@@ -724,6 +758,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                 '$successStr: Seluruh data lokal berhasil dikirim ulang ke Supabase.');
                             ref.invalidate(recapsProvider);
                             ref.invalidate(platformDistributionProvider);
+                            ref.invalidate(syncStatusProvider);
+                            ref.invalidate(accountBalancesProvider);
+                            ref.invalidate(goalsProvider);
                             messenger.showSnackBar(
                               const SnackBar(
                                 content: Text(
@@ -732,6 +769,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                               ),
                             );
                           } catch (e) {
+                            ref.invalidate(syncStatusProvider);
                             final failStr =
                                 DateFormat('HH:mm:ss').format(DateTime.now());
                             ref.read(syncLogsProvider.notifier).addLog(
@@ -858,6 +896,220 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         ],
       ),
     );
+  }
+
+  Widget _buildHonestSyncStatusCard(WidgetRef ref) {
+    final syncStatusAsync = ref.watch(syncStatusProvider);
+    final fmt = DateFormat('dd MMM yyyy HH:mm', 'id_ID');
+
+    return syncStatusAsync.when(
+      loading: () => const Padding(
+        padding: EdgeInsets.symmetric(vertical: 8),
+        child: LinearProgressIndicator(),
+      ),
+      error: (e, _) => Text(
+        'Gagal membaca status sinkronisasi: $e',
+        style: const TextStyle(color: Colors.red, fontSize: 12),
+      ),
+      data: (status) {
+        final Color bgColor = status.hasFailures
+            ? const Color(0xFFFEF2F2)
+            : (status.hasPending
+                ? const Color(0xFFFFFBEB)
+                : const Color(0xFFF0FDF4));
+        final Color borderColor = status.hasFailures
+            ? Colors.red.shade200
+            : (status.hasPending
+                ? Colors.amber.shade300
+                : Colors.green.shade200);
+        final Color titleColor = status.hasFailures
+            ? Colors.red.shade800
+            : (status.hasPending
+                ? Colors.amber.shade900
+                : const Color(0xFF166534));
+        final String headline = status.hasFailures
+            ? 'Ada ${status.failures.length} baris gagal terkirim'
+            : (status.hasPending
+                ? '${status.totalPending + status.pendingDeletions} perubahan belum terkirim'
+                : 'Semua data lokal tersinkron');
+
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: borderColor),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    status.hasFailures
+                        ? Icons.error_outline
+                        : (status.hasPending
+                            ? Icons.sync_problem_outlined
+                            : Icons.check_circle_outline),
+                    size: 18,
+                    color: titleColor,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      headline,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                        color: titleColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Sinkron sukses terakhir: ${status.lastSuccessAt != null ? fmt.format(status.lastSuccessAt!) : "Belum tercatat"}',
+                style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+              ),
+              if (status.pendingByTable.isNotEmpty ||
+                  status.pendingDeletions > 0) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Belum terkirim per tabel:',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 11),
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    ...status.pendingByTable.entries.map(
+                      (e) => Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.grey.shade300),
+                        ),
+                        child: Text(
+                          '${e.key}: ${e.value}',
+                          style: const TextStyle(
+                              fontSize: 11, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                    if (status.pendingDeletions > 0)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.grey.shade300),
+                        ),
+                        child: Text(
+                          'antrean hapus: ${status.pendingDeletions}',
+                          style: const TextStyle(
+                              fontSize: 11, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+              if (status.failures.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  'Daftar Baris Gagal (${status.failures.length}):',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 11,
+                    color: Colors.red.shade900,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                ...status.failures.take(10).map(
+                      (f) => Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.red.shade200),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${f.tableName} • ${f.recordId} (coba: ${f.attempts}x)',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 11,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              f.errorMessage,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: Colors.red.shade800,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _exportLocalBackupJson() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final jsonStr = await BackupService.exportLocalBackupJson();
+      final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
+      final tempDir = await getTemporaryDirectory();
+      final filePath = p.join(tempDir.path, 'sf_daily_backup_$timestamp.json');
+      final file = File(filePath);
+      await file.writeAsString(jsonStr);
+
+      await Share.shareXFiles(
+        [
+          XFile(
+            filePath,
+            mimeType: 'application/json',
+            name: 'sf_daily_backup_$timestamp.json',
+          ),
+        ],
+        subject: 'Cadangan JSON Lokal SF Daily ($timestamp)',
+        text: 'Cadangan lengkap seluruh tabel lokal SF Daily dalam format JSON.',
+      );
+
+      if (mounted) {
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Cadangan JSON lokal berhasil dibuat dan siap disimpan'),
+            backgroundColor: Color(0xFF2E7D32),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Gagal mengekspor cadangan JSON: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _backupDatabase() async {
@@ -1069,9 +1321,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       final accountsMap = {for (var a in accounts) a.id: a.name};
 
       final buffer = StringBuffer();
-      // CSV Header
+      // CSV Header (tanpa kolom pool kas sesuai Tahap 1 Poin H)
       buffer.writeln(
-        'Tanggal,Jenis,Nominal,Rekening Sumber,Kas Sumber,Rekening Tujuan,Kas Tujuan,Aktivitas,Kategori,Status,Catatan',
+        'Tanggal,Jenis,Nominal,Rekening Sumber,Rekening Tujuan,Aktivitas,Kategori,Status,Catatan',
       );
 
       for (final tx in txs) {
@@ -1081,12 +1333,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             : (tx.kind == 'expense' ? 'Pengeluaran' : 'Transfer');
         final amountStr = tx.amount.toString();
         final fromAcc = _escapeCsv(accountsMap[tx.accountId] ?? tx.accountId);
-        final fromPool = tx.pool == 'utama' ? 'Kas Utama' : 'Kas Tambahan';
         final toAcc = tx.toAccountId != null
             ? _escapeCsv(accountsMap[tx.toAccountId] ?? tx.toAccountId!)
-            : '';
-        final toPool = tx.toPool != null
-            ? (tx.toPool == 'utama' ? 'Kas Utama' : 'Kas Tambahan')
             : '';
         final activityStr = tx.activity;
         final categoryStr = _escapeCsv(tx.category ?? '');
@@ -1094,7 +1342,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         final noteStr = _escapeCsv(tx.note ?? '');
 
         buffer.writeln(
-          '$dateStr,$kindStr,$amountStr,$fromAcc,$fromPool,$toAcc,$toPool,$activityStr,$categoryStr,$statusStr,$noteStr',
+          '$dateStr,$kindStr,$amountStr,$fromAcc,$toAcc,$activityStr,$categoryStr,$statusStr,$noteStr',
         );
       }
 

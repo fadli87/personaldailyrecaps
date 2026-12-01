@@ -35,7 +35,6 @@ class _FuelFillingFormSheetState extends ConsumerState<FuelFillingFormSheet> {
   String? _selectedVehicleId;
   bool _recordInFinance = true;
   String? _selectedAccountId;
-  String _selectedPool = 'utama';
   bool _isLoading = false;
 
   @override
@@ -61,7 +60,6 @@ class _FuelFillingFormSheetState extends ConsumerState<FuelFillingFormSheet> {
             if (tx != null) {
               _recordInFinance = true;
               _selectedAccountId = tx.accountId;
-              _selectedPool = tx.pool;
             } else {
               _recordInFinance = false;
             }
@@ -84,7 +82,6 @@ class _FuelFillingFormSheetState extends ConsumerState<FuelFillingFormSheet> {
       }
       _selectedVehicleId ??= prefs.getString('last_fuel_vehicle_id');
       _selectedAccountId ??= prefs.getString('last_fuel_account_id');
-      _selectedPool = prefs.getString('last_fuel_pool') ?? _selectedPool;
     });
   }
 
@@ -198,7 +195,6 @@ class _FuelFillingFormSheetState extends ConsumerState<FuelFillingFormSheet> {
             filling: filling,
             recordInFinance: _recordInFinance,
             accountId: _selectedAccountId,
-            pool: _selectedPool,
             isEdit: isEdit,
           );
 
@@ -211,7 +207,6 @@ class _FuelFillingFormSheetState extends ConsumerState<FuelFillingFormSheet> {
       if (_selectedAccountId != null) {
         await prefs.setString('last_fuel_account_id', _selectedAccountId!);
       }
-      await prefs.setString('last_fuel_pool', _selectedPool);
 
       // Refresh providers
       if (widget.dailyRecapId != null && widget.dailyRecapId!.isNotEmpty) {
@@ -221,10 +216,11 @@ class _FuelFillingFormSheetState extends ConsumerState<FuelFillingFormSheet> {
         ref.invalidate(fuelFillingsProvider(widget.dailyRecapId!));
       }
       ref.invalidate(allFuelFillingsProvider);
-      ref.invalidate(poolBalancesProvider);
       ref.invalidate(accountBalancesProvider);
+      ref.invalidate(dashboardLedgerProvider);
       ref.invalidate(monthSummaryProvider);
       ref.invalidate(transactionsProvider);
+      ref.invalidate(syncStatusProvider);
       if (_selectedVehicleId != null) {
         ref.invalidate(vehicleFuelStatsProvider(_selectedVehicleId!));
         ref.invalidate(vehicleFuelFillingsProvider(_selectedVehicleId!));

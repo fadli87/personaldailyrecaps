@@ -150,6 +150,7 @@ class Goal {
     required GoalType type,
     int? targetAmount,
     DateTime? targetDate,
+    bool showOnHome = false,
     List<String> linkedAccountIds = const [],
   }) {
     final now = DateTime.now();
@@ -160,6 +161,7 @@ class Goal {
       targetAmount: targetAmount,
       startDate: now,
       targetDate: targetDate,
+      showOnHome: showOnHome,
       linkedAccountIds: linkedAccountIds,
       createdAt: now,
       updatedAt: now,

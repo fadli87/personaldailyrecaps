@@ -196,8 +196,8 @@ class LedgerService {
     return rows.map((r) => AccountBalanceInfo.fromMap(r)).toList();
   }
 
-  /// Mengambil saldo dompet fisik Tunai/Cash berdasarkan wallet_key = 'cash'
-  /// DILARANG menggunakan pencocokan substring nama agar tidak tertukar dengan Grab Tunai.
+  /// Mengambil saldo dompet fisik Tunai/Cash berdasarkan wallet_key = 'cash' saja.
+  /// DILARANG menggunakan fallback nama/dompet lain (Tahap 1 Poin 3).
   Future<int> getCashWalletBalance() async {
     final balances = await getAccountBalances();
     for (final b in balances) {
@@ -205,21 +205,11 @@ class LedgerService {
         return b.balance;
       }
     }
-    // Fallback jika wallet_key belum diset (misal migrasi bertahap):
-    // Hanya cari yang kind == 'cash' dan namanya murni 'tunai'/'cash' tanpa kata 'grab'
-    for (final b in balances) {
-      final name = b.name.toLowerCase().trim();
-      final kind = b.kind.toLowerCase().trim();
-      if (!name.contains('grab') &&
-          (kind == 'cash' || name == 'tunai' || name == 'cash' || name == 'kas tunai')) {
-        return b.balance;
-      }
-    }
     return 0;
   }
 
-  /// Mengambil snapshot saldo seluruh dompet untuk inisialisasi Rekap Harian (Setup Awal)
-  /// Menggunakan wallet_key eksak. Mandiri dihapus.
+  /// Mengambil snapshot saldo seluruh dompet untuk inisialisasi Rekap Harian (Setup Awal).
+  /// Menggunakan wallet_key eksak saja (tanpa pencocokan substring nama). Mandiri dihapus.
   Future<Map<String, double>> getRecapInitialBalances() async {
     final balances = await getAccountBalances();
     double cash = 0;
@@ -245,23 +235,6 @@ class LedgerService {
         grabOvo = bal;
       } else if (key == WalletKeys.bcaUtama) {
         bca = bal;
-      } else if (key == null || key.isEmpty) {
-        // Fallback jika wallet_key belum diset
-        final name = b.name.toLowerCase().trim();
-        final kind = b.kind.toLowerCase().trim();
-        if (name.contains('grab tunai')) {
-          grabTunai = bal;
-        } else if (name.contains('grab kredit')) {
-          grabKredit = bal;
-        } else if (name.contains('grab ovo') || (name.contains('ovo') && !name.contains('kredit'))) {
-          grabOvo = bal;
-        } else if (name.contains('shopeefood') || name.contains('shopee')) {
-          shopee = bal;
-        } else if (name.contains('bca') && !name.contains('cadangan')) {
-          bca = bal;
-        } else if (!name.contains('grab') && (kind == 'cash' || name == 'tunai' || name == 'cash')) {
-          cash = bal;
-        }
       }
     }
 
@@ -334,22 +307,33 @@ class LedgerService {
     }
   }
 
+  LedgerTransaction _normalizeTransaction(LedgerTransaction tx) {
+    if (tx.kind == 'transfer') {
+      // Transfer tidak boleh punya aktivitas kendaraan/pekerjaan; gunakan nilai netral 'pribadi'
+      // (sesuai CHECK constraint Postgres & SQLite: kanvasing|ojol|pribadi|kendaraan).
+      return tx.copyWith(activity: 'pribadi', vehicleId: null);
+    }
+    return tx;
+  }
+
   Future<void> addTransaction(LedgerTransaction tx) async {
-    _validateTransaction(tx);
+    final normalized = _normalizeTransaction(tx);
+    _validateTransaction(normalized);
     final db = await LocalDb.instance.database;
-    final data = tx.toMap()..['is_synced'] = 0;
+    final data = normalized.toMap()..['is_synced'] = 0;
     await db.insert('transactions', data);
     Future.microtask(() => SyncService.sync());
   }
 
   Future<void> updateTransaction(LedgerTransaction tx) async {
-    _validateTransaction(tx);
+    final normalized = _normalizeTransaction(tx);
+    _validateTransaction(normalized);
     final db = await LocalDb.instance.database;
     final now = DateTime.now().toIso8601String();
-    final data = tx.toMap()
+    final data = normalized.toMap()
       ..['updated_at'] = now
       ..['is_synced'] = 0;
-    await db.update('transactions', data, where: 'id = ?', whereArgs: [tx.id]);
+    await db.update('transactions', data, where: 'id = ?', whereArgs: [normalized.id]);
     Future.microtask(() => SyncService.sync());
   }
 
@@ -545,17 +529,24 @@ class LedgerService {
 
     final now = DateTime.now().toIso8601String();
     final data = log.toMap()
+      ..['tanggal'] = tanggalStr
       ..['updated_at'] = now
+      ..['deleted_at'] = null
       ..['is_synced'] = 0;
 
     if (existing.isEmpty) {
       await db.insert('vehicle_logs', data);
     } else {
+      // PENTING (Tahap 0.2): Pertahankan id & created_at yang sudah ada agar tidak
+      // mengganti UUID lokal dan memicu 409 UNIQUE(vehicle_id, tanggal) di Supabase.
+      final existingId = existing.first['id'] as String;
+      data.remove('id');
+      data.remove('created_at');
       await db.update(
         'vehicle_logs',
         data,
-        where: 'vehicle_id = ? AND tanggal = ?',
-        whereArgs: [log.vehicleId, tanggalStr],
+        where: 'id = ?',
+        whereArgs: [existingId],
       );
     }
     Future.microtask(() => SyncService.sync());

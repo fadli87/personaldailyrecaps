@@ -3,6 +3,17 @@
 
 const List<String> kActivityOrder = <String>['kanvasing', 'ojol', 'pribadi'];
 
+/// Kategori pemasukan baku untuk deteksi Hasil Kerja (Tahap 1 Poin J & Tahap 2 Poin 3).
+const List<String> kStandardIncomeCategories = <String>[
+  'Gaji pokok',
+  'Insentif sales',
+  'Penghasilan ojol',
+  'Lainnya',
+];
+
+/// Kategori sistem untuk pelunasan hutang (dikecualikan dari Hasil Kerja & biaya operasional).
+const String kDebtPaymentCategory = 'Pembayaran hutang';
+
 /// Alokasi biaya kendaraan bersama (activity 'kendaraan') ke kanvasing/ojol/pribadi menurut km.
 /// Metode sisa terbesar: jumlah hasil SELALU sama dengan [totalCost].
 /// Seri dipecah dengan urutan kanvasing, ojol, pribadi.
@@ -56,13 +67,119 @@ class LedgerTx {
   final int amount;
   final String activity; // kanvasing | ojol | pribadi | kendaraan
   final String status; // cleared | pending
+  final String? category;
 
   const LedgerTx({
     required this.kind,
     required this.amount,
     required this.activity,
     this.status = 'cleared',
+    this.category,
   });
+}
+
+/// Ringkasan Hasil Kerja berbasis kategori (Tahap 1 Poin J).
+/// Rumus: Gaji pokok + Insentif sales + Penghasilan ojol - Biaya kendaraan.
+/// Transfer dan Pembayaran hutang dikecualikan.
+class WorkResultSummary {
+  final int gajiPokok;
+  final int insentifSales;
+  final int penghasilanOjol;
+  final int biayaKendaraan;
+
+  const WorkResultSummary({
+    required this.gajiPokok,
+    required this.insentifSales,
+    required this.penghasilanOjol,
+    required this.biayaKendaraan,
+  });
+
+  int get totalPemasukanKerja => gajiPokok + insentifSales + penghasilanOjol;
+  int get hasilKerjaBersih => totalPemasukanKerja - biayaKendaraan;
+}
+
+bool isDebtPaymentCategory(String? category) {
+  if (category == null) return false;
+  return category.trim().toLowerCase() == kDebtPaymentCategory.toLowerCase();
+}
+
+/// Menghitung Hasil Kerja murni dari ledger transaksi berdasarkan KATEGORI (bukan aktivitas semata).
+/// - Gaji pokok: kategori mengandung 'gaji' atau 'gapok'
+/// - Insentif sales: kategori mengandung 'insentif' (tanpa 'ojol') atau 'komisi'/'sales'
+/// - Penghasilan ojol: kategori mengandung 'ojol' atau (kategori kosong & activity == 'ojol')
+/// - Biaya kendaraan: hanya kind == 'expense' && activity == 'kendaraan' (transfer diabaikan)
+WorkResultSummary computeWorkResult(List<LedgerTx> txs) {
+  int gajiPokok = 0;
+  int insentifSales = 0;
+  int penghasilanOjol = 0;
+  int biayaKendaraan = 0;
+
+  for (final t in txs) {
+    if (t.status != 'cleared') continue;
+    if (t.kind == 'transfer') continue;
+
+    final cat = (t.category ?? '').trim().toLowerCase();
+    if (isDebtPaymentCategory(cat)) continue;
+
+    if (t.kind == 'income') {
+      if (cat.contains('gaji') || cat.contains('gapok')) {
+        gajiPokok += t.amount;
+      } else if (cat.contains('ojol')) {
+        penghasilanOjol += t.amount;
+      } else if (cat.contains('insentif') ||
+          cat.contains('komisi') ||
+          cat.contains('sales') ||
+          cat.contains('booster')) {
+        insentifSales += t.amount;
+      } else if (cat.isEmpty) {
+        // Fallback hanya bila kategori belum diisi
+        if (t.activity == 'ojol') {
+          penghasilanOjol += t.amount;
+        } else if (t.activity == 'kanvasing') {
+          insentifSales += t.amount;
+        }
+      }
+    } else if (t.kind == 'expense' && t.activity == 'kendaraan') {
+      biayaKendaraan += t.amount;
+    }
+  }
+
+  return WorkResultSummary(
+    gajiPokok: gajiPokok,
+    insentifSales: insentifSales,
+    penghasilanOjol: penghasilanOjol,
+    biayaKendaraan: biayaKendaraan,
+  );
+}
+
+/// Menghitung jarak tempuh aman (>= 0) dari kumpulan log odometer kendaraan.
+/// Mengabaikan baris dengan odoEnd <= 0 agar tidak pernah menghasilkan nilai negatif (Tahap 1 Poin I).
+double computeSafeDistanceKm({
+  required List<({double odoEnd, double kmTotal})> orderedLogs,
+  double? previousOdoBeforePeriod,
+}) {
+  double totalKm = 0.0;
+  double? prevOdo = (previousOdoBeforePeriod != null && previousOdoBeforePeriod > 0)
+      ? previousOdoBeforePeriod
+      : null;
+
+  for (final log in orderedLogs) {
+    if (log.kmTotal > 0) {
+      totalKm += log.kmTotal;
+      if (log.odoEnd > 0) prevOdo = log.odoEnd;
+      continue;
+    }
+    if (log.odoEnd <= 0) {
+      // Abaikan hari dengan odometer akhir 0 agar tidak menghasilkan km negatif
+      continue;
+    }
+    if (prevOdo != null && log.odoEnd > prevOdo) {
+      totalKm += (log.odoEnd - prevOdo);
+    }
+    prevOdo = log.odoEnd;
+  }
+
+  return totalKm < 0 ? 0.0 : totalKm;
 }
 
 class ActivityProfit {

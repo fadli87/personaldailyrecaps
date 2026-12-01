@@ -9,6 +9,7 @@ import '../models/goal.dart';
 import '../services/goal_service.dart';
 import '../services/finance_report_service.dart';
 import '../services/ledger_service.dart';
+import '../services/sync_service.dart';
 
 final ledgerServiceProvider = Provider<LedgerService>((ref) {
   return LedgerService();
@@ -200,4 +201,16 @@ final goalServiceProvider = Provider<GoalService>((ref) {
 final goalsProvider = FutureProvider<List<Goal>>((ref) async {
   final service = ref.watch(goalServiceProvider);
   return service.getGoals();
+});
+
+// Status Sinkronisasi Jujur (Tahap 0.5)
+final syncStatusProvider = FutureProvider<SyncStatusSummary>((ref) async {
+  return SyncService.getSyncStatus();
+});
+
+// Snapshot Dashboard berbasis Ledger (Tahap 1 Poin I)
+final dashboardLedgerProvider =
+    FutureProvider<DashboardLedgerSnapshot>((ref) async {
+  final reportService = ref.watch(financeReportServiceProvider);
+  return reportService.getDashboardSnapshot();
 });

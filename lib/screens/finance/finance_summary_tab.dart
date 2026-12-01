@@ -84,7 +84,7 @@ class FinanceSummaryTab extends ConsumerWidget {
           const SizedBox(height: 16),
 
           // --- KARTU SALDO KAS & TOTAL REKENING ---
-          _buildCashPoolCard(context, accountBalancesAsync),
+          _buildLiquidityCard(context, accountBalancesAsync),
           const SizedBox(height: 16),
 
           // --- AKSI CEPAT ---
@@ -128,10 +128,6 @@ class FinanceSummaryTab extends ConsumerWidget {
                   // 3. Efisiensi & Telemetri
                   _buildEfficiencyCard(context, summary),
                   const SizedBox(height: 16),
-
-                  // 4. Ojol Rekap Harian Lama (Tampilan Terpisah)
-                  _buildLegacyOjolCard(context, summary.legacyOjolNetEarning),
-                  const SizedBox(height: 16),
                 ],
               );
             },
@@ -145,7 +141,7 @@ class FinanceSummaryTab extends ConsumerWidget {
     );
   }
 
-  Widget _buildCashPoolCard(
+  Widget _buildLiquidityCard(
     BuildContext context,
     AsyncValue<List<dynamic>> accountsAsync,
   ) {
@@ -311,6 +307,18 @@ class FinanceSummaryTab extends ConsumerWidget {
                     ],
                   ),
                   const SizedBox(height: 12),
+                  if (g.linkedAccountIds.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        'Belum ada dompet tertaut — ketuk untuk memilih dompet',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.amber.shade900,
+                        ),
+                      ),
+                    ),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(6),
                     child: LinearProgressIndicator(
@@ -367,7 +375,6 @@ class FinanceSummaryTab extends ConsumerWidget {
                 builder: (_) => const TransactionFormSheet(
                   initialKind: 'income',
                   initialActivity: 'kanvasing',
-                  initialPool: 'utama',
                 ),
               );
             },
@@ -464,9 +471,13 @@ class FinanceSummaryTab extends ConsumerWidget {
   }
 
   Widget _buildProfitBreakdownCard(BuildContext context, dynamic summary) {
-    final profits = summary.activityProfits as Map<String, dynamic>;
-    final kanvasing = profits['kanvasing'];
-    final ojol = profits['ojol'];
+    final work = summary.workResult;
+    final int gajiPokok = work.gajiPokok as int;
+    final int insentifSales = work.insentifSales as int;
+    final int penghasilanOjol = work.penghasilanOjol as int;
+    final int totalPemasukanKerja = work.totalPemasukanKerja as int;
+    final int biayaKendaraan = work.biayaKendaraan as int;
+    final int hasilBersih = work.hasilKerjaBersih as int;
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -505,7 +516,7 @@ class FinanceSummaryTab extends ConsumerWidget {
                     builder: (ctx) => AlertDialog(
                       title: const Text('Rumus Hasil Kerja'),
                       content: const Text(
-                        'Hasil Kerja = Pemasukan Kerja (Gaji + Insentif + Ojol) − Biaya Operasional Kendaraan (BBM + Servis).\n\nPenghasilan dihitung murni satu kali tanpa alokasi ganda.',
+                        'Hasil Kerja = Gaji Pokok + Insentif Sales + Penghasilan Ojol − Biaya Kendaraan (BBM/Servis).\n\nDideteksi berdasarkan kategori pemasukan. Transfer dan Pembayaran Hutang dikecualikan.',
                       ),
                       actions: [
                         TextButton(
@@ -528,13 +539,70 @@ class FinanceSummaryTab extends ConsumerWidget {
             ),
             child: Column(
               children: [
+                if (gajiPokok > 0) ...[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Gaji Pokok',
+                          style: TextStyle(
+                              fontSize: 12, color: Colors.grey.shade700)),
+                      Text(
+                        currency.format(gajiPokok),
+                        style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF2E7D32)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                ],
+                if (insentifSales > 0) ...[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Insentif Sales',
+                          style: TextStyle(
+                              fontSize: 12, color: Colors.grey.shade700)),
+                      Text(
+                        currency.format(insentifSales),
+                        style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF2E7D32)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                ],
+                if (penghasilanOjol > 0) ...[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Penghasilan Ojol',
+                          style: TextStyle(
+                              fontSize: 12, color: Colors.grey.shade700)),
+                      Text(
+                        currency.format(penghasilanOjol),
+                        style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF2E7D32)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                ],
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text('Total Pemasukan Kerja', style: TextStyle(fontWeight: FontWeight.w500)),
+                    const Text('Total Pemasukan Kerja',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
                     Text(
-                      currency.format((kanvasing?.income ?? 0) + (ojol?.income ?? 0)),
-                      style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF2E7D32)),
+                      currency.format(totalPemasukanKerja),
+                      style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF2E7D32)),
                     ),
                   ],
                 ),
@@ -542,10 +610,12 @@ class FinanceSummaryTab extends ConsumerWidget {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text('Total Biaya Kendaraan (BBM/Servis)', style: TextStyle(fontWeight: FontWeight.w500)),
+                    const Text('Biaya Kendaraan (BBM/Servis)',
+                        style: TextStyle(fontWeight: FontWeight.w500)),
                     Text(
-                      '-${currency.format(summary.totalVehicleCost)}',
-                      style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red),
+                      '-${currency.format(biayaKendaraan)}',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.bold, color: Colors.red),
                     ),
                   ],
                 ),
@@ -555,14 +625,17 @@ class FinanceSummaryTab extends ConsumerWidget {
                   children: [
                     const Text(
                       'Hasil Kerja Bersih',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                      style:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                     ),
                     Text(
-                      currency.format(((kanvasing?.income ?? 0) + (ojol?.income ?? 0)) - summary.totalVehicleCost),
-                      style: const TextStyle(
+                      currency.format(hasilBersih),
+                      style: TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 18,
-                        color: Color(0xFF0F172A),
+                        color: hasilBersih >= 0
+                            ? const Color(0xFF0F172A)
+                            : Colors.red.shade700,
                       ),
                     ),
                   ],
@@ -634,8 +707,7 @@ class FinanceSummaryTab extends ConsumerWidget {
 
   Widget _buildEfficiencyCard(BuildContext context, dynamic summary) {
     final biayaPerKm = summary.biayaMotorPerKm as double?;
-    final ojolPerKm = summary.ojolIncomePerKm as double?;
-    final ojolPerHour = summary.ojolIncomePerHour as double?;
+    final totalKm = (summary.totalKm as double?) ?? 0.0;
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -655,7 +727,7 @@ class FinanceSummaryTab extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Efisiensi & Rasio',
+            'Operasional Kendaraan',
             style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.bold,
@@ -667,32 +739,22 @@ class FinanceSummaryTab extends ConsumerWidget {
             children: [
               Expanded(
                 child: _buildMetricItem(
-                  title: 'Biaya Motor/km',
-                  value: biayaPerKm != null
-                      ? 'Rp ${biayaPerKm.toStringAsFixed(0)}/km'
+                  title: 'Total Jarak Tempuh',
+                  value: totalKm > 0
+                      ? '${totalKm.toStringAsFixed(1)} km'
                       : '-',
-                  icon: Icons.two_wheeler,
-                  color: Colors.orange.shade800,
-                ),
-              ),
-              Expanded(
-                child: _buildMetricItem(
-                  title: 'Ojol/km',
-                  value: ojolPerKm != null
-                      ? 'Rp ${ojolPerKm.toStringAsFixed(0)}/km'
-                      : '-',
-                  icon: Icons.near_me,
+                  icon: Icons.speed,
                   color: Colors.blue.shade700,
                 ),
               ),
               Expanded(
                 child: _buildMetricItem(
-                  title: 'Ojol/Jam',
-                  value: ojolPerHour != null
-                      ? 'Rp ${ojolPerHour.toStringAsFixed(0)}/jam'
+                  title: 'Biaya Motor / km',
+                  value: biayaPerKm != null
+                      ? 'Rp ${biayaPerKm.toStringAsFixed(0)}/km'
                       : '-',
-                  icon: Icons.timer,
-                  color: Colors.teal.shade700,
+                  icon: Icons.two_wheeler,
+                  color: Colors.orange.shade800,
                 ),
               ),
             ],
@@ -722,53 +784,6 @@ class FinanceSummaryTab extends ConsumerWidget {
           style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
         ),
       ],
-    );
-  }
-
-  Widget _buildLegacyOjolCard(BuildContext context, int legacyOjolNetEarning) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF1F5F9), // Slate 100
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.grey.shade300),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.history_toggle_off,
-                      size: 18, color: Colors.blueGrey.shade700),
-                  const SizedBox(width: 6),
-                  const Text(
-                    'Ojol (Rekap Harian Lama)',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Data ShopeeFood/Grab/Mandiri/BCA rekap lama.\nTerpisah dari kas ledger baru.',
-                style: TextStyle(fontSize: 11, color: Colors.black54),
-              ),
-            ],
-          ),
-          Text(
-            currency.format(legacyOjolNetEarning),
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 15,
-              color: legacyOjolNetEarning >= 0
-                  ? Colors.green.shade800
-                  : Colors.red.shade800,
-            ),
-          ),
-        ],
-      ),
     );
   }
 

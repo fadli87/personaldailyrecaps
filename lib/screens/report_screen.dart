@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import '../providers/recap_providers.dart';
 import '../providers/finance_providers.dart';
+import '../services/finance_report_service.dart';
 import '../models/daily_recap.dart';
 import '../models/saldo_mutation.dart';
 import 'home_screen.dart' show currency;
@@ -23,6 +24,7 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
 
   bool _isLoading = true;
   List<DailyRecap> _recaps = [];
+  LedgerPeriodReport? _ledgerReport;
   Map<String, double> _platformData = {};
   String? _error;
 
@@ -45,15 +47,17 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
     });
     try {
       final service = ref.read(recapServiceProvider);
+      final reportService = ref.read(financeReportServiceProvider);
       final recaps = await service.getRecapsInPeriod(_startDate, _endDate);
-      final platform = await service.getPlatformIncomeDistributionInPeriod(
-          _startDate, _endDate);
+      final ledgerReport =
+          await reportService.getPeriodReport(_startDate, _endDate);
       final selectedAcc = ref.read(selectedAccountProvider);
       final mutations =
           await service.getWalletMutations(selectedAcc, _startDate, _endDate);
       setState(() {
         _recaps = recaps;
-        _platformData = platform;
+        _ledgerReport = ledgerReport;
+        _platformData = ledgerReport.incomeByCategory;
         _mutations = mutations;
         _isLoading = false;
       });
@@ -244,21 +248,17 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
                   builder: (context, constraints) {
                     final isDesktop = constraints.maxWidth > 850;
 
-                    double totalIncome = 0;
-                    double totalExpense = 0;
-                    double totalNet = 0;
-                    double totalKm = 0;
-                    double totalLiter = 0;
-
-                    for (var r in _recaps) {
-                      totalIncome += r.totalIncome;
-                      totalExpense += r.totalExpense;
-                      totalNet += r.netEarning;
-                      totalKm += r.jarakTempuh;
-                      totalLiter += r.literTerpakai;
-                    }
-                    double efisiensi =
-                        totalLiter > 0 ? (totalKm / totalLiter) : 0.0;
+                    // Semua angka laporan dihitung dari LEDGER (Tahap 1 Poin I), bukan daily_recap
+                    final report = _ledgerReport;
+                    final double totalIncome =
+                        (report?.totalIncome ?? 0).toDouble();
+                    final double totalExpense =
+                        (report?.totalExpense ?? 0).toDouble();
+                    final double totalNet =
+                        (report?.netEarning ?? 0).toDouble();
+                    final double totalKm = report?.totalKm ?? 0.0;
+                    final double totalLiter = report?.totalLiter ?? 0.0;
+                    final double efisiensi = report?.efisiensiKmPerLiter ?? 0.0;
 
                     return ListView(
                       padding: const EdgeInsets.all(16),

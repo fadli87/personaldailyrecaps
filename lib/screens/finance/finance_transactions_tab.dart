@@ -369,7 +369,8 @@ class _FinanceTransactionsTabState
         ref.invalidate(transactionsProvider);
         ref.invalidate(monthSummaryProvider);
         ref.invalidate(accountBalancesProvider);
-        ref.invalidate(poolBalancesProvider);
+        ref.invalidate(dashboardLedgerProvider);
+        ref.invalidate(syncStatusProvider);
 
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -385,7 +386,8 @@ class _FinanceTransactionsTabState
                   ref.invalidate(transactionsProvider);
                   ref.invalidate(monthSummaryProvider);
                   ref.invalidate(accountBalancesProvider);
-                  ref.invalidate(poolBalancesProvider);
+                  ref.invalidate(dashboardLedgerProvider);
+                  ref.invalidate(syncStatusProvider);
                 },
               ),
               behavior: SnackBarBehavior.floating,
@@ -462,7 +464,8 @@ class _FinanceTransactionsTabState
                       ref.invalidate(transactionsProvider);
                       ref.invalidate(monthSummaryProvider);
                       ref.invalidate(accountBalancesProvider);
-                      ref.invalidate(poolBalancesProvider);
+                      ref.invalidate(dashboardLedgerProvider);
+                      ref.invalidate(syncStatusProvider);
                     },
                     child: Text(
                       'Tandai Cair',

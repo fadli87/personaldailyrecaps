@@ -7,6 +7,8 @@ import '../models/daily_recap.dart';
 import '../models/fuel_filling.dart';
 import '../services/sync_service.dart';
 import '../services/ledger_service.dart';
+import '../services/finance_report_service.dart';
+import '../models/wallet_keys.dart';
 import '../screens/fuel_filling_sheet.dart';
 import 'finance/goal_list_screen.dart';
 import '../providers/finance_providers.dart';
@@ -18,7 +20,7 @@ class DashboardScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final recapsAsync = ref.watch(recapsProvider);
-    final platformAsync = ref.watch(platformDistributionProvider);
+    final ledgerAsync = ref.watch(dashboardLedgerProvider);
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC), // Slate 50 - Bersih dan modern
@@ -29,13 +31,23 @@ class DashboardScreen extends ConsumerWidget {
           ref.invalidate(recapsProvider);
           ref.invalidate(platformDistributionProvider);
           ref.invalidate(accountBalancesProvider);
+          ref.invalidate(dashboardLedgerProvider);
+          ref.invalidate(syncStatusProvider);
+          ref.invalidate(goalsProvider);
           try {
             await SyncService.sync();
-            await ref.read(recapsProvider.future);
-            await ref.read(platformDistributionProvider.future);
-          } catch (_) {}
+            ref.invalidate(recapsProvider);
+            ref.invalidate(platformDistributionProvider);
+            ref.invalidate(accountBalancesProvider);
+            ref.invalidate(dashboardLedgerProvider);
+            ref.invalidate(syncStatusProvider);
+            ref.invalidate(goalsProvider);
+            await ref.read(dashboardLedgerProvider.future);
+          } catch (_) {
+            ref.invalidate(syncStatusProvider);
+          }
         },
-        child: recapsAsync.when(
+        child: ledgerAsync.when(
           loading: () => const Center(
             child: CircularProgressIndicator(strokeWidth: 3),
           ),
@@ -48,7 +60,7 @@ class DashboardScreen extends ConsumerWidget {
                   const Icon(Icons.error_outline, color: Colors.red, size: 48),
                   const SizedBox(height: 12),
                   Text(
-                    'Gagal memuat data: $err',
+                    'Gagal memuat data ledger: $err',
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: Colors.black54),
                   ),
@@ -56,199 +68,134 @@ class DashboardScreen extends ConsumerWidget {
               ),
             ),
           ),
-          data: (recaps) {
-            return platformAsync.when(
-              loading: () => const Center(
-                child: CircularProgressIndicator(strokeWidth: 3),
-              ),
-              error: (err, stack) => Center(
-                child: Text('Gagal memuat platform: $err'),
-              ),
-              data: (platformData) {
-                if (recaps.isEmpty) {
-                  return LayoutBuilder(
-                    builder: (context, constraints) {
-                      return ListView(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 20, vertical: 24),
-                        physics: const AlwaysScrollableScrollPhysics(),
+          data: (snapshot) {
+            final recaps = recapsAsync.value ?? <DailyRecap>[];
+            final latestRecap = recaps.isNotEmpty ? recaps.first : null;
+            final chartRecaps = recaps.take(7).toList().reversed.toList();
+
+            // Telemetri kendaraan 7 hari terakhir murni dari ledger (selalu >= 0)
+            final weeklyJarak = snapshot.last7Days.totalKm;
+            final weeklyLiterMasuk = snapshot.last7Days.totalLiter;
+            final weeklyLiterTerpakai = weeklyLiterMasuk;
+
+            return LayoutBuilder(
+              builder: (context, constraints) {
+                final isDesktop = constraints.maxWidth > 850;
+                return ListView(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  children: [
+                    // Header Selamat Datang & Status Sinkronisasi Jujur
+                    _buildHeader(context, ref),
+                    const SizedBox(height: 24),
+
+                    // --- SECTION 1: KPI FINANCIAL CARDS (DARI LEDGER TRANSAKSI BULAN INI) ---
+                    _buildFinancialKPIsFromLedger(isDesktop, snapshot, ref),
+                    const SizedBox(height: 24),
+
+                    // --- SECTION 1B: STATUS SALDO AKUN & REKENING (SEMUA DOMPET TERMASUK SEABANK) ---
+                    _buildAccountBalances(context, latestRecap, ref),
+                    const SizedBox(height: 24),
+
+                    // --- SECTION 1C: KARTU KAS & REMINDER SERVIS MOTOR ---
+                    _buildFinanceAndServiceQuickCards(context, ref),
+                    const SizedBox(height: 24),
+                    _buildGoalDashboardCard(context, ref),
+                    const SizedBox(height: 24),
+
+                    // --- SECTION 2: VEHICLE TELEMETRY CARD (DARI VEHICLE_LOGS & FUEL_FILLINGS) ---
+                    _buildVehicleTelemetry(
+                      weeklyJarak,
+                      weeklyLiterTerpakai,
+                      weeklyLiterMasuk,
+                      ref,
+                    ),
+                    const SizedBox(height: 24),
+
+                    if (latestRecap != null) ...[
+                      // --- SECTION 2B: FUEL ALERT & RECENT FILLINGS ---
+                      _buildFuelAlertAndHistory(ref, latestRecap),
+                      const SizedBox(height: 24),
+                    ],
+
+                    // --- SECTION 3: CHARTS ---
+                    if (isDesktop) ...[
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _buildHeader(context, ref),
-                          const SizedBox(height: 24),
-                          _buildAccountBalances(context, null, ref),
-                          const SizedBox(height: 24),
-                          _buildFinanceAndServiceQuickCards(context, ref),
-                          const SizedBox(height: 24),
-                          _buildGoalDashboardCard(context, ref),
-                          const SizedBox(height: 48),
-                          Center(
-                            child: Column(
-                              children: [
-                                Icon(Icons.assignment_late_outlined,
-                                    size: 56, color: Colors.grey.shade400),
-                                const SizedBox(height: 12),
-                                Text(
-                                  'Belum ada data rekap harian hari ini.',
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    color: Colors.grey.shade600,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  'Ketuk tombol (+) di bawah untuk memulai shift kerja.',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.grey.shade500,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 80),
-                          Center(
-                            child: Text(
-                              '© 2026 D\'Azhars Studio. All Rights Reserved.',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: Colors.blueGrey.shade300,
-                                fontWeight: FontWeight.w600,
+                          if (chartRecaps.isNotEmpty) ...[
+                            Expanded(
+                              flex: 3,
+                              child: _buildChartContainer(
+                                title:
+                                    'Tren Keuntungan Bersih (7 Hari Terakhir)',
+                                subtitle:
+                                    'Pantau stabilitas harian pendapatan bersih Anda',
+                                child: _buildLoyverseLineChart(chartRecaps),
                               ),
+                            ),
+                            const SizedBox(width: 20),
+                          ],
+                          Expanded(
+                            flex: 2,
+                            child: _buildChartContainer(
+                              title: 'Kontribusi Pemasukan Bulan Ini',
+                              subtitle: 'Berdasarkan kategori ledger transaksi',
+                              child: _buildLoyversePieChart(
+                                  snapshot.currentMonth.incomeByCategory),
                             ),
                           ),
                         ],
-                      );
-                    },
-                  );
-                }
-
-                // Ambil rekap harian terbaru dan rekap hari sebelumnya
-                final latestRecap = recaps.first;
-                final previousRecap = recaps.length > 1 ? recaps[1] : null;
-
-                // Kalkulasi Kendaraan 7 Hari Terakhir (Siklus Mingguan)
-                double weeklyJarak = 0;
-                double weeklyLiterTerpakai = 0;
-                double weeklyLiterMasuk = 0;
-
-                final weeklyRecaps = recaps.take(7).toList();
-                for (var r in weeklyRecaps) {
-                  weeklyJarak += r.jarakTempuh;
-                  weeklyLiterTerpakai += r.literTerpakai;
-                  weeklyLiterMasuk += r.literMasuk;
-                }
-
-                // Ambil 7 hari TERBARU secara kronologis (terlama -> terbaru) untuk grafik
-                final chartRecaps = recaps.take(7).toList().reversed.toList();
-
-                return LayoutBuilder(
-                  builder: (context, constraints) {
-                    final isDesktop = constraints.maxWidth > 850;
-                    return ListView(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 20, vertical: 24),
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      children: [
-                        // Header Selamat Datang
-                        _buildHeader(context, ref),
-                        const SizedBox(height: 24),
-
-                        // --- SECTION 1: KPI FINANCIAL CARDS (GRADASI PREMIUM) ---
-                        _buildFinancialKPIs(
-                            isDesktop, latestRecap, previousRecap, ref),
-                        const SizedBox(height: 24),
-
-                        // --- SECTION 1B: STATUS SALDO AKUN & REKENING ---
-                        _buildAccountBalances(context, recaps.first, ref),
-                        const SizedBox(height: 24),
-
-                        // --- SECTION 1C: KARTU KAS & REMINDER SERVIS MOTOR ---
-                        _buildFinanceAndServiceQuickCards(context, ref),
-                        const SizedBox(height: 24),
-                        _buildGoalDashboardCard(context, ref),
-                        const SizedBox(height: 24),
-
-                        // --- SECTION 2: VEHICLE TELEMETRY CARD (MODERN GLASSMORPHISM EFFECT) ---
-                        _buildVehicleTelemetry(weeklyJarak, weeklyLiterTerpakai,
-                            weeklyLiterMasuk, ref),
-                        const SizedBox(height: 24),
-
-                        // --- SECTION 2B: FUEL ALERT & RECENT FILLINGS ---
-                        _buildFuelAlertAndHistory(ref, latestRecap),
-                        const SizedBox(height: 24),
-
-                        // --- SECTION 3: CHARTS ---
-                        if (isDesktop) ...[
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                flex: 3,
-                                child: _buildChartContainer(
-                                  title:
-                                      'Tren Keuntungan Bersih (7 Hari Terakhir)',
-                                  subtitle:
-                                      'Pantau stabilitas harian pendapatan bersih Anda',
-                                  child: _buildLoyverseLineChart(chartRecaps),
-                                ),
-                              ),
-                              const SizedBox(width: 20),
-                              Expanded(
-                                flex: 2,
-                                child: _buildChartContainer(
-                                  title: 'Penjualan per Platform',
-                                  subtitle: 'Persentase performa ojek online',
-                                  child: _buildLoyversePieChart(platformData),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 20),
-                          _buildChartContainer(
-                            title:
-                                'Perbandingan Pemasukan vs Pengeluaran Harian',
-                            subtitle:
-                                'Rasio rasional antara modal BBM/Operasional dan Omset harian',
-                            child: _buildLoyverseBarChart(chartRecaps),
-                          ),
-                        ] else ...[
-                          _buildChartContainer(
-                            title: 'Tren Keuntungan Bersih (7 Hari Terakhir)',
-                            subtitle:
-                                'Pantau stabilitas harian pendapatan bersih Anda',
-                            child: _buildLoyverseLineChart(chartRecaps),
-                          ),
-                          const SizedBox(height: 20),
-                          _buildChartContainer(
-                            title: 'Penjualan per Platform',
-                            subtitle: 'Persentase performa ojek online',
-                            child: _buildLoyversePieChart(platformData),
-                          ),
-                          const SizedBox(height: 20),
-                          _buildChartContainer(
-                            title:
-                                'Perbandingan Pemasukan vs Pengeluaran Harian',
-                            subtitle:
-                                'Rasio rasional antara modal BBM/Operasional dan Omset harian',
-                            child: _buildLoyverseBarChart(chartRecaps),
-                          ),
-                        ],
-                        const SizedBox(height: 24),
-                        Center(
-                          child: Text(
-                            '© 2026 D\'Azhars Studio. All Rights Reserved.',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Colors.blueGrey.shade300,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                      ),
+                      if (chartRecaps.isNotEmpty) ...[
+                        const SizedBox(height: 20),
+                        _buildChartContainer(
+                          title: 'Perbandingan Pemasukan vs Pengeluaran Harian',
+                          subtitle:
+                              'Rasio rasional antara modal BBM/Operasional dan Omset harian',
+                          child: _buildLoyverseBarChart(chartRecaps),
                         ),
-                        const SizedBox(height: 40),
                       ],
-                    );
-                  },
+                    ] else ...[
+                      if (chartRecaps.isNotEmpty) ...[
+                        _buildChartContainer(
+                          title: 'Tren Keuntungan Bersih (7 Hari Terakhir)',
+                          subtitle:
+                              'Pantau stabilitas harian pendapatan bersih Anda',
+                          child: _buildLoyverseLineChart(chartRecaps),
+                        ),
+                        const SizedBox(height: 20),
+                      ],
+                      _buildChartContainer(
+                        title: 'Kontribusi Pemasukan Bulan Ini',
+                        subtitle: 'Berdasarkan kategori ledger transaksi',
+                        child: _buildLoyversePieChart(
+                            snapshot.currentMonth.incomeByCategory),
+                      ),
+                      if (chartRecaps.isNotEmpty) ...[
+                        const SizedBox(height: 20),
+                        _buildChartContainer(
+                          title: 'Perbandingan Pemasukan vs Pengeluaran Harian',
+                          subtitle:
+                              'Rasio rasional antara modal BBM/Operasional dan Omset harian',
+                          child: _buildLoyverseBarChart(chartRecaps),
+                        ),
+                      ],
+                    ],
+                    const SizedBox(height: 24),
+                    Center(
+                      child: Text(
+                        '© 2026 D\'Azhars Studio. All Rights Reserved.',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Colors.blueGrey.shade300,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 40),
+                  ],
                 );
               },
             );
@@ -306,40 +253,70 @@ class DashboardScreen extends ConsumerWidget {
           ),
         ),
         const SizedBox(width: 12),
-        InkWell(
-          onTap: () => _showSyncLogsBottomSheet(context, ref),
-          borderRadius: BorderRadius.circular(12),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: const Color(0xFFE2F1E8),
+        Consumer(
+          builder: (context, ref, _) {
+            final syncAsync = ref.watch(syncStatusProvider);
+            final status = syncAsync.value;
+            final hasFailures = status?.hasFailures ?? false;
+            final hasPending = status?.hasPending ?? false;
+            final totalPending =
+                (status?.totalPending ?? 0) + (status?.pendingDeletions ?? 0);
+
+            final Color bgColor = hasFailures
+                ? const Color(0xFFFEE2E2)
+                : (hasPending
+                    ? const Color(0xFFFEF3C7)
+                    : const Color(0xFFE2F1E8));
+            final Color dotColor = hasFailures
+                ? const Color(0xFFDC2626)
+                : (hasPending
+                    ? const Color(0xFFD97706)
+                    : const Color(0xFF22C55E));
+            final Color textColor = hasFailures
+                ? const Color(0xFFB91C1C)
+                : (hasPending
+                    ? const Color(0xFFB45309)
+                    : const Color(0xFF2E7D32));
+            final String label = hasFailures
+                ? 'Gagal (${status!.failures.length})'
+                : (hasPending ? 'Pending ($totalPending)' : 'Tersinkron');
+
+            return InkWell(
+              onTap: () => _showSyncLogsBottomSheet(context, ref),
               borderRadius: BorderRadius.circular(12),
-              border:
-                  Border.all(color: const Color(0xFF2E7D32).withOpacity(0.15)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: const BoxDecoration(
-                    color: Color(0xFF22C55E),
-                    shape: BoxShape.circle,
-                  ),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: bgColor,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: dotColor.withValues(alpha: 0.25)),
                 ),
-                const SizedBox(width: 6),
-                const Text(
-                  'Online',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: Color(0xFF2E7D32),
-                    fontWeight: FontWeight.bold,
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: dotColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: textColor,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         ),
       ],
     );
@@ -355,6 +332,23 @@ class DashboardScreen extends ConsumerWidget {
         return Consumer(
           builder: (context, ref, child) {
             final logs = ref.watch(syncLogsProvider);
+            final syncAsync = ref.watch(syncStatusProvider);
+            final status = syncAsync.value;
+            final hasFailures = status?.hasFailures ?? false;
+            final hasPending = status?.hasPending ?? false;
+            final totalPending =
+                (status?.totalPending ?? 0) + (status?.pendingDeletions ?? 0);
+            final statusText = hasFailures
+                ? 'Gagal: ${status!.failures.length} baris ditolak server'
+                : (hasPending
+                    ? 'Menunggu kirim: $totalPending perubahan lokal'
+                    : 'Tersinkron penuh dengan server');
+            final statusColor = hasFailures
+                ? Colors.red.shade700
+                : (hasPending
+                    ? Colors.amber.shade800
+                    : const Color(0xFF2E7D32));
+
             return Padding(
               padding: const EdgeInsets.all(20),
               child: Column(
@@ -379,8 +373,14 @@ class DashboardScreen extends ConsumerWidget {
                   const SizedBox(height: 8),
                   Row(
                     children: [
-                      const Icon(Icons.cloud_done_outlined,
-                          color: Color(0xFF2E7D32)),
+                      Icon(
+                        hasFailures
+                            ? Icons.cloud_off_outlined
+                            : (hasPending
+                                ? Icons.cloud_upload_outlined
+                                : Icons.cloud_done_outlined),
+                        color: statusColor,
+                      ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Column(
@@ -392,9 +392,12 @@ class DashboardScreen extends ConsumerWidget {
                                   fontWeight: FontWeight.bold, fontSize: 13),
                             ),
                             Text(
-                              'Status: Online (Terhubung)',
+                              statusText,
                               style: TextStyle(
-                                  color: Colors.grey.shade600, fontSize: 12),
+                                color: statusColor,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ],
                         ),
@@ -420,6 +423,9 @@ class DashboardScreen extends ConsumerWidget {
 
                             ref.invalidate(recapsProvider);
                             ref.invalidate(platformDistributionProvider);
+                            ref.invalidate(accountBalancesProvider);
+                            ref.invalidate(syncStatusProvider);
+                            ref.invalidate(goalsProvider);
 
                             messenger.showSnackBar(
                               const SnackBar(
@@ -427,6 +433,7 @@ class DashboardScreen extends ConsumerWidget {
                                       Text('Sinkronisasi Supabase sukses!')),
                             );
                           } catch (e) {
+                            ref.invalidate(syncStatusProvider);
                             final failStr =
                                 DateFormat('HH:mm:ss').format(DateTime.now());
                             ref
@@ -444,6 +451,43 @@ class DashboardScreen extends ConsumerWidget {
                       ),
                     ],
                   ),
+                  if (status != null && status.failures.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.red.shade200),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Baris Gagal (${status.failures.length}) — detail lengkap ada di Profil:',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 11,
+                              color: Colors.red.shade900,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          ...status.failures.take(3).map(
+                                (f) => Text(
+                                  '• ${f.tableName}: ${f.errorMessage}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.red.shade800,
+                                  ),
+                                ),
+                              ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 20),
                   const Text(
                     'Riwayat Aktivitas (Log)',
@@ -495,30 +539,33 @@ class DashboardScreen extends ConsumerWidget {
     );
   }
 
-  // --- SECTION 1: FINANCIAL CARDS DENGAN GRADASI PREMIUM & SHADOW SOFT ---
-  Widget _buildFinancialKPIs(
-      bool isDesktop, DailyRecap latest, DailyRecap? previous, WidgetRef ref) {
-    final net = latest.netEarning;
-    final income = latest.totalIncome;
-    final expense = latest.totalExpense;
+  // --- SECTION 1: FINANCIAL CARDS BERBASIS LEDGER (BULAN INI VS BULAN LALU) ---
+  Widget _buildFinancialKPIsFromLedger(
+    bool isDesktop,
+    DashboardLedgerSnapshot snapshot,
+    WidgetRef ref,
+  ) {
+    final cur = snapshot.currentMonth;
+    final prev = snapshot.previousMonth;
 
-    final prevNet = previous?.netEarning ?? 0.0;
-    final prevIncome = previous?.totalIncome ?? 0.0;
-    final prevExpense = previous?.totalExpense ?? 0.0;
+    final net = cur.netEarning.toDouble();
+    final income = cur.totalIncome.toDouble();
+    final expense = cur.totalExpense.toDouble();
 
-    final netDiff = net - prevNet;
-    final incomeDiff = income - prevIncome;
-    final expenseDiff = expense - prevExpense;
+    final hasPrev = prev.totalIncome > 0 || prev.totalExpense > 0;
+    final netDiff = net - prev.netEarning.toDouble();
+    final incomeDiff = income - prev.totalIncome.toDouble();
+    final expenseDiff = expense - prev.totalExpense.toDouble();
 
-    String _diffText(double diff) {
-      if (previous == null) return 'Hari pertama';
+    String diffText(double diff) {
+      if (!hasPrev) return 'Bulan ini (Ledger)';
       final sign = diff >= 0 ? '+' : '';
-      return '$sign${currency.format(diff)} vs kemarin';
+      return '$sign${currency.format(diff)} vs bulan lalu';
     }
 
-    final netDiffText = _diffText(netDiff);
-    final incomeDiffText = _diffText(incomeDiff);
-    final expenseDiffText = _diffText(expenseDiff);
+    final netDiffText = diffText(netDiff);
+    final incomeDiffText = diffText(incomeDiff);
+    final expenseDiffText = diffText(expenseDiff);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1324,56 +1371,43 @@ class DashboardScreen extends ConsumerWidget {
     final balancesAsync = ref.watch(accountBalancesProvider);
     final balances = balancesAsync.asData?.value ?? [];
 
-    double getLiveBal(String keyword, [String? excludeKeyword]) {
-      for (final b in balances) {
-        final n = b.name.toLowerCase();
-        if (n.contains(keyword)) {
-          if (excludeKeyword != null && n.contains(excludeKeyword)) continue;
-          return b.balance.toDouble();
-        }
+    IconData iconForAccount(AccountBalanceInfo b) {
+      if (b.walletKey == WalletKeys.cash || b.kind == 'cash') {
+        return Icons.money_outlined;
       }
-      return 0.0;
+      if (b.walletKey == WalletKeys.shopeefood) return Icons.fastfood_outlined;
+      if (b.walletKey == WalletKeys.grabKredit) return Icons.local_taxi_outlined;
+      if (b.walletKey == WalletKeys.grabTunai) {
+        return Icons.account_balance_wallet_outlined;
+      }
+      if (b.walletKey == WalletKeys.grabOvo) return Icons.phone_android_outlined;
+      if (b.walletKey == WalletKeys.bcaCadangan) return Icons.savings_outlined;
+      if (b.kind == 'bank') return Icons.account_balance_outlined;
+      return Icons.account_balance_wallet_outlined;
     }
 
-    final double cashVal = balances.isNotEmpty
-        ? (getLiveBal('tunai', 'grab') != 0
-            ? getLiveBal('tunai', 'grab')
-            : getLiveBal('cash'))
-        : (latest?.cashAkhir ?? 0.0);
-    final double spVal = balances.isNotEmpty
-        ? getLiveBal('shopee')
-        : (latest?.saldoAkhirApp ?? 0.0);
-    final double grabTunaiVal = balances.isNotEmpty
-        ? getLiveBal('grab tunai')
-        : (latest?.saldoAkhirGrabTunai ?? 0.0);
-    final double grabKreditVal = balances.isNotEmpty
-        ? getLiveBal('grab kredit')
-        : (latest?.saldoAkhirGrabKredit ?? 0.0);
-    final double grabOvoVal = balances.isNotEmpty
-        ? getLiveBal('ovo')
-        : (latest?.saldoAkhirGrabOvo ?? 0.0);
-    final double bcaVal = balances.isNotEmpty
-        ? getLiveBal('bca', 'cadangan')
-        : (latest?.saldoAkhirBca ?? 0.0);
-    final double bcaCadanganVal = getLiveBal('cadangan');
+    Color colorForAccount(AccountBalanceInfo b) {
+      if (b.walletKey == WalletKeys.cash || b.kind == 'cash') return Colors.teal;
+      if (b.walletKey == WalletKeys.shopeefood) return Colors.orange;
+      if (b.walletKey == WalletKeys.grabKredit) return Colors.lightGreen;
+      if (b.walletKey == WalletKeys.grabTunai) return Colors.green;
+      if (b.walletKey == WalletKeys.grabOvo) return Colors.purple;
+      if (b.walletKey == WalletKeys.bcaCadangan) return Colors.cyan;
+      if (b.kind == 'bank') return Colors.indigo;
+      return Colors.blueGrey;
+    }
 
-    final wallets = [
-      _WalletBalanceItem(
-          'cash', 'Kas Tunai', cashVal, Icons.money_outlined, Colors.teal),
-      _WalletBalanceItem('shopeefood', 'ShopeeFood', spVal,
-          Icons.fastfood_outlined, Colors.orange),
-      _WalletBalanceItem('grab_tunai', 'Grab Tunai', grabTunaiVal,
-          Icons.account_balance_wallet_outlined, Colors.green),
-      _WalletBalanceItem('grab_kredit', 'Grab Kredit', grabKreditVal,
-          Icons.local_taxi_outlined, Colors.lightGreen),
-      _WalletBalanceItem('grab_ovo', 'Grab OVO', grabOvoVal,
-          Icons.phone_android_outlined, Colors.purple),
-      _WalletBalanceItem('bca', 'Bank BCA', bcaVal,
-          Icons.account_balance_outlined, Colors.indigo),
-      if (bcaCadanganVal != 0)
-        _WalletBalanceItem('bca_cadangan', 'BCA Dana Cadangan', bcaCadanganVal,
-            Icons.savings_outlined, Colors.cyan),
-    ];
+    final wallets = balances
+        .map(
+          (b) => _WalletBalanceItem(
+            b.accountId,
+            b.name,
+            b.balance.toDouble(),
+            iconForAccount(b),
+            colorForAccount(b),
+          ),
+        )
+        .toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2128,9 +2162,7 @@ class DashboardScreen extends ConsumerWidget {
                       style: TextStyle(fontSize: 12)),
                   data: (balances) {
                     final cashAccount = balances.firstWhere(
-                      (b) =>
-                          b.walletKey == 'cash' ||
-                          b.name.toLowerCase().contains('tunai'),
+                      (b) => b.walletKey == WalletKeys.cash,
                       orElse: () => const AccountBalanceInfo(
                         accountId: '',
                         name: 'Tunai',
@@ -2139,6 +2171,7 @@ class DashboardScreen extends ConsumerWidget {
                         balance: 0,
                       ),
                     );
+                    // Total Likuiditas menghitung SEMUA akun aktif termasuk Seabank (Keputusan Pemilik)
                     final totalLiquidity =
                         balances.fold<int>(0, (sum, b) => sum + b.balance);
                     return Row(
@@ -2352,6 +2385,18 @@ class DashboardScreen extends ConsumerWidget {
                     ],
                   ),
                   const SizedBox(height: 12),
+                  if (g.linkedAccountIds.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        'Belum ada dompet tertaut — ketuk untuk memilih dompet',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.amber.shade900,
+                        ),
+                      ),
+                    ),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(6),
                     child: LinearProgressIndicator(

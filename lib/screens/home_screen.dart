@@ -189,15 +189,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       ref.invalidate(recapsProvider);
                       ref.invalidate(platformDistributionProvider);
                       ref.invalidate(monthSummaryProvider);
-                      ref.invalidate(poolBalancesProvider);
                       ref.invalidate(accountBalancesProvider);
+                      ref.invalidate(dashboardLedgerProvider);
                       ref.invalidate(serviceDueProvider);
                       ref.invalidate(vehiclesProvider);
+                      ref.invalidate(syncStatusProvider);
+                      ref.invalidate(goalsProvider);
                       scaffold.showSnackBar(
                         const SnackBar(
                             content: Text('Sinkronisasi data sukses!')),
                       );
                     } catch (e) {
+                      ref.invalidate(syncStatusProvider);
                       scaffold.showSnackBar(
                         SnackBar(content: Text('Sinkronisasi gagal: $e')),
                       );
@@ -216,12 +219,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           // Segarkan data saat ganti tab agar dashboard & finance selalu up-to-date
           ref.invalidate(recapsProvider);
           ref.invalidate(platformDistributionProvider);
+          ref.invalidate(syncStatusProvider);
           if (index == 3) {
             ref.invalidate(monthSummaryProvider);
-            ref.invalidate(poolBalancesProvider);
             ref.invalidate(accountBalancesProvider);
+            ref.invalidate(dashboardLedgerProvider);
             ref.invalidate(serviceDueProvider);
             ref.invalidate(vehiclesProvider);
+            ref.invalidate(goalsProvider);
           }
         },
         items: const [

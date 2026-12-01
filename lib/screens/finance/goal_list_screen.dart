@@ -204,6 +204,41 @@ class GoalListScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 16),
 
+            // Peringatan jika belum ada dompet tertaut (Tahap 1 Poin K)
+            if (g.linkedAccountIds.isEmpty) ...[
+              InkWell(
+                onTap: () => _openAddEditGoal(context, ref, g),
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.amber.shade400),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.warning_amber_rounded,
+                          size: 18, color: Colors.amber.shade800),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Belum ada dompet tertaut — ketuk untuk memilih dompet sumber.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.amber.shade900,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+
             // Progress Bar
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
@@ -356,15 +391,6 @@ class _AddEditGoalSheetState extends ConsumerState<AddEditGoalSheet> {
     final accountsAsync = ref.watch(activeAccountsProvider);
     final accounts = accountsAsync.value ?? [];
 
-    // Jika target baru dan belum ada akun dipilih, default tautkan dompet BCA / Tunai
-    if (widget.existingGoal == null && _selectedAccountIds.isEmpty && accounts.isNotEmpty) {
-      for (final a in accounts) {
-        if (a.walletKey == 'bca_utama' || a.walletKey == 'cash' || a.walletKey == 'bca_cadangan') {
-          _selectedAccountIds.add(a.id);
-        }
-      }
-    }
-
     final dateStr = _selectedTargetDate != null
         ? DateFormat('dd MMMM yyyy', 'id_ID').format(_selectedTargetDate!)
         : 'Pilih Batas Waktu';
@@ -426,6 +452,18 @@ class _AddEditGoalSheetState extends ConsumerState<AddEditGoalSheet> {
                   if (n == null || n <= 0) return 'Masukkan nominal yang valid (> 0)';
                   return null;
                 },
+              ),
+              const SizedBox(height: 16),
+
+              TextFormField(
+                controller: _startAmountCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Baseline Saldo Awal (Rp)',
+                  prefixText: 'Rp ',
+                  helperText: 'Saldo awal saat target mulai dihitung (default 0)',
+                  border: OutlineInputBorder(),
+                ),
               ),
               const SizedBox(height: 16),
 
@@ -518,6 +556,16 @@ class _AddEditGoalSheetState extends ConsumerState<AddEditGoalSheet> {
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
+    if (_selectedAccountIds.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'Pilih minimal 1 dompet tertaut agar progres target dapat dihitung.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
     final now = DateTime.now();
     final targetAmount = int.parse(_targetAmountCtrl.text.trim());
     final startAmount = int.tryParse(_startAmountCtrl.text.trim()) ?? 0;
