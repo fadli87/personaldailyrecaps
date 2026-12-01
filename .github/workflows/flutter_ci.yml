@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -51,8 +51,10 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then
-            printf "SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\n" "$SUPABASE_URL" "$SUPABASE_ANON_KEY" > .env
+          URL_CLEAN=$(printf '%s' "$SUPABASE_URL" | tr -d '\r\n')
+          KEY_CLEAN=$(printf '%s' "$SUPABASE_ANON_KEY" | tr -d '\r\n')
+          if [ -n "$URL_CLEAN" ] && [ -n "$KEY_CLEAN" ]; then
+            printf "SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\n" "$URL_CLEAN" "$KEY_CLEAN" > .env
             echo "Using .env from GitHub Secrets."
           else
             cp .env.example .env
@@ -82,7 +84,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -98,8 +100,10 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then
-            printf "SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\n" "$SUPABASE_URL" "$SUPABASE_ANON_KEY" > .env
+          URL_CLEAN=$(printf '%s' "$SUPABASE_URL" | tr -d '\r\n')
+          KEY_CLEAN=$(printf '%s' "$SUPABASE_ANON_KEY" | tr -d '\r\n')
+          if [ -n "$URL_CLEAN" ] && [ -n "$KEY_CLEAN" ]; then
+            printf "SUPABASE_URL=%s\nSUPABASE_ANON_KEY=%s\n" "$URL_CLEAN" "$KEY_CLEAN" > .env
             echo "Production .env loaded from GitHub Secrets."
           else
             cp .env.example .env
@@ -113,14 +117,13 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_STORE_PASSWORD" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/upload-keystore.jks
-            cat <<EOF > android/key.properties
-          storePassword=$ANDROID_STORE_PASSWORD
-          keyPassword=${ANDROID_KEY_PASSWORD:-$ANDROID_STORE_PASSWORD}
-          keyAlias=${ANDROID_KEY_ALIAS:-azhars_key}
-          storeFile=upload-keystore.jks
-          EOF
+          STORE_PW=$(printf '%s' "$ANDROID_STORE_PASSWORD" | tr -d '\r\n')
+          KEY_PW=$(printf '%s' "${ANDROID_KEY_PASSWORD:-$ANDROID_STORE_PASSWORD}" | tr -d '\r\n')
+          ALIAS_CLEAN=$(printf '%s' "${ANDROID_KEY_ALIAS:-azhars_key}" | tr -d '\r\n')
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$STORE_PW" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/upload-keystore.jks
+            printf "storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=upload-keystore.jks\n" \
+              "$STORE_PW" "$KEY_PW" "$ALIAS_CLEAN" > android/key.properties
             echo "Release signing keystore configured from GitHub Secrets."
           else
             echo "::warning::ANDROID_KEYSTORE_BASE64 belum diset di GitHub Secrets; build menggunakan debug signing fallback."
