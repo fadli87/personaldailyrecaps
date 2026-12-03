@@ -33,6 +33,7 @@ class VehicleDailyReportRow {
   final String vehicleName;
   final DateTime tanggal;
   final double? odoEnd;
+  final double? fuelOdometer;
   final double? kmDaily;
   final double fuelLiters;
   final int fuelCost;
@@ -48,6 +49,7 @@ class VehicleDailyReportRow {
     required this.vehicleName,
     required this.tanggal,
     this.odoEnd,
+    this.fuelOdometer,
     this.kmDaily,
     this.fuelLiters = 0,
     this.fuelCost = 0,
@@ -84,7 +86,7 @@ class VehicleDailyReport {
   String toCsv() {
     final sb = StringBuffer();
     sb.writeln(
-        'Tanggal,Kendaraan,Odometer Akhir,Km Hari Itu,Liter BBM,Biaya BBM (Rp),Biaya/Km (Rp),Servis,Biaya Servis (Rp),Catatan,Anomali');
+        'Tanggal,Kendaraan,Odometer Akhir,Odo Isi BBM,Km Hari Itu,Liter BBM,Biaya BBM (Rp),Biaya/Km (Rp),Servis,Biaya Servis (Rp),Catatan,Anomali');
     String esc(String v) {
       if (v.contains(',') || v.contains('"') || v.contains('\n')) {
         return '"${v.replaceAll('"', '""')}"';
@@ -95,6 +97,10 @@ class VehicleDailyReport {
     for (final r in rows) {
       final dateStr = r.tanggal.toIso8601String().split('T').first;
       final odoStr = r.odoEnd != null ? r.odoEnd!.toStringAsFixed(1) : '-';
+      final fuelOdoStr =
+          r.fuelOdometer != null && r.fuelOdometer! > 0
+              ? r.fuelOdometer!.toStringAsFixed(1)
+              : '-';
       final kmStr = r.kmDaily != null ? r.kmDaily!.toStringAsFixed(1) : '-';
       final literStr = r.fuelLiters > 0 ? r.fuelLiters.toStringAsFixed(2) : '0';
       final cpkStr = r.costPerKm != null ? r.costPerKm.toString() : '-';
@@ -104,6 +110,7 @@ class VehicleDailyReport {
         dateStr,
         esc(r.vehicleName),
         odoStr,
+        fuelOdoStr,
         kmStr,
         literStr,
         r.fuelCost.toString(),
@@ -657,7 +664,9 @@ class FinanceReportService {
         for (final r in fuelRows) {
           final l = (r['liter'] as num?)?.toDouble() ?? 0.0;
           if (l > 0) fuelLiters += l;
-          fuelCost += (r['cost'] as num?)?.toInt() ?? 0;
+          fuelCost += (r['total_biaya'] as num?)?.round() ??
+              (r['cost'] as num?)?.toInt() ??
+              0;
         }
         efficiency = _computeFuelEfficiencyFromFillings(fuelRows);
       }
@@ -827,17 +836,21 @@ class FinanceReportService {
 
         double dayLiter = 0.0;
         int dayFuelCost = 0;
+        double? dayFuelOdo;
         for (final f in dayFuels) {
           dayLiter += (f['liter'] as num?)?.toDouble() ?? 0.0;
-          dayFuelCost += (f['cost'] as num?)?.toInt() ?? 0;
+          dayFuelCost += (f['total_biaya'] as num?)?.round() ??
+              (f['cost'] as num?)?.toInt() ??
+              0;
           final fOdo = (f['odometer'] as num?)?.toDouble() ?? 0.0;
+          if (fOdo > 0) dayFuelOdo = fOdo;
           if (logMap == null) {
             anomalies.add('Isi BBM tanpa log km pada hari ini');
           } else if (odoEnd != null && fOdo > 0 && (fOdo - odoEnd).abs() > 5) {
             anomalies.add(
                 'Odometer BBM (${fOdo.toStringAsFixed(0)}) selisih > 5 km dari log (${odoEnd.toStringAsFixed(0)})');
           }
-          final fNote = f['note'] as String?;
+          final fNote = (f['catatan'] as String?) ?? (f['note'] as String?);
           if (fNote != null && fNote.isNotEmpty) notes.add(fNote);
         }
 
@@ -858,6 +871,7 @@ class FinanceReportService {
           vehicleName: v.name,
           tanggal: DateTime.parse(dateStr),
           odoEnd: odoEnd,
+          fuelOdometer: dayFuelOdo,
           kmDaily: kmDaily,
           fuelLiters: dayLiter,
           fuelCost: dayFuelCost,

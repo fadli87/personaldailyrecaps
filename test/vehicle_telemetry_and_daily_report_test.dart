@@ -23,14 +23,15 @@ void main() {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS fuel_fillings (
         id TEXT PRIMARY KEY,
-        vehicle_id TEXT NOT NULL,
+        daily_recap_id TEXT NOT NULL DEFAULT '',
         tanggal TEXT NOT NULL,
         liter REAL NOT NULL,
-        cost INTEGER NOT NULL,
-        odometer REAL NOT NULL DEFAULT 0,
-        note TEXT,
-        created_at TEXT,
-        updated_at TEXT,
+        harga_per_liter REAL NOT NULL DEFAULT 0,
+        total_biaya REAL NOT NULL DEFAULT 0,
+        odometer REAL,
+        catatan TEXT,
+        vehicle_id TEXT,
+        created_at TEXT NOT NULL DEFAULT '',
         is_synced INTEGER NOT NULL DEFAULT 0
       )
     ''');
@@ -96,29 +97,35 @@ void main() {
     // Aerox: 2 pengisian BBM dengan odometer berbeda -> (1790 - 1700) / 2.0 = 45.0 km/L
     await db.insert('fuel_fillings', {
       'id': 'f1',
+      'daily_recap_id': 'r1',
       'vehicle_id': aerox.id,
       'tanggal': '2026-12-01',
       'liter': 2.5,
-      'cost': 25000,
+      'total_biaya': 25000.0,
       'odometer': 1700.0,
+      'created_at': '2026-12-01T10:00:00Z',
     });
     await db.insert('fuel_fillings', {
       'id': 'f2',
+      'daily_recap_id': 'r2',
       'vehicle_id': aerox.id,
       'tanggal': '2026-12-02',
       'liter': 2.0,
-      'cost': 20000,
+      'total_biaya': 20000.0,
       'odometer': 1790.0,
+      'created_at': '2026-12-02T10:00:00Z',
     });
 
     // Jupiter Z: hanya 1 pengisian BBM -> efisiensi harus null ('-')
     await db.insert('fuel_fillings', {
       'id': 'f3',
+      'daily_recap_id': 'r3',
       'vehicle_id': jupiter.id,
       'tanggal': '2026-12-02',
       'liter': 1.5,
-      'cost': 15000,
+      'total_biaya': 15000.0,
       'odometer': 74912.0,
+      'created_at': '2026-12-02T11:00:00Z',
     });
 
     final list = await reportService.getPerVehicleTelemetry(
@@ -170,7 +177,62 @@ void main() {
     expect(dec2.anomalies.first, contains('Odometer turun'));
 
     final csv = report.toCsv();
-    expect(csv, contains('Tanggal,Kendaraan,Odometer Akhir'));
-    expect(csv, contains('2026-12-02,Aerox,1740.0'));
+    expect(csv, contains('Tanggal,Kendaraan,Odometer Akhir,Odo Isi BBM'));
+    expect(csv, contains('2026-12-02,Aerox,1740.0,-'));
+  });
+
+  test('Poin S: Odo isi BBM muncul di laporan harian kendaraan dan aman saat odometer null',
+      () async {
+    final aerox = Vehicle.create(name: 'Aerox', odoInitial: 1800);
+    await ledgerService.saveVehicle(aerox);
+
+    await db.insert('fuel_fillings', {
+      'id': 'f-s1',
+      'daily_recap_id': 'r-s1',
+      'vehicle_id': aerox.id,
+      'tanggal': '2026-11-30',
+      'liter': 2.5,
+      'total_biaya': 25000.0,
+      'odometer': 1831.0,
+      'created_at': '2026-11-30T09:00:00Z',
+    });
+    await db.insert('fuel_fillings', {
+      'id': 'f-s2',
+      'daily_recap_id': 'r-s2',
+      'vehicle_id': aerox.id,
+      'tanggal': '2026-12-02',
+      'liter': 2.5,
+      'total_biaya': 25000.0,
+      'odometer': 1939.0,
+      'created_at': '2026-12-02T09:00:00Z',
+    });
+    await db.insert('fuel_fillings', {
+      'id': 'f-s3',
+      'daily_recap_id': 'r-s3',
+      'vehicle_id': aerox.id,
+      'tanggal': '2026-12-03',
+      'liter': 1.0,
+      'total_biaya': 10000.0,
+      'odometer': null,
+      'created_at': '2026-12-03T09:00:00Z',
+    });
+
+    final report = await reportService.getVehicleDailyReport(
+      DateTime(2026, 11, 30),
+      DateTime(2026, 12, 3),
+      vehicleId: aerox.id,
+    );
+
+    expect(report.rows.length, 3);
+    final dec2 = report.rows.firstWhere((r) => r.tanggal == DateTime(2026, 12, 2));
+    expect(dec2.fuelOdometer, 1939.0);
+    expect(dec2.fuelCost, 25000);
+
+    final dec3 = report.rows.firstWhere((r) => r.tanggal == DateTime(2026, 12, 3));
+    expect(dec3.fuelOdometer, isNull);
+
+    final csv = report.toCsv();
+    expect(csv, contains('2026-12-02,Aerox,-,1939.0'));
+    expect(csv, contains('2026-12-03,Aerox,-,-'));
   });
 }

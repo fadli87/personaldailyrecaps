@@ -1056,6 +1056,7 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
                             if (_selectedDailyVehicleId == null)
                               const DataColumn(label: Text('Motor')),
                             const DataColumn(label: Text('Odo Akhir')),
+                            const DataColumn(label: Text('Odo isi BBM')),
                             const DataColumn(label: Text('Km Hari')),
                             const DataColumn(label: Text('BBM (L)')),
                             const DataColumn(label: Text('Biaya BBM')),
@@ -1099,6 +1100,10 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
                                     DataCell(Text(r.vehicleName)),
                                   DataCell(Text(r.odoEnd != null
                                       ? r.odoEnd!.toStringAsFixed(0)
+                                      : '-')),
+                                  DataCell(Text(r.fuelOdometer != null &&
+                                          r.fuelOdometer! > 0
+                                      ? r.fuelOdometer!.toStringAsFixed(0)
                                       : '-')),
                                   DataCell(Text(r.kmDaily != null
                                       ? r.kmDaily!.toStringAsFixed(1)

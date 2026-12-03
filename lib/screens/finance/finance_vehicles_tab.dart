@@ -19,6 +19,7 @@ class FinanceVehiclesTab extends ConsumerStatefulWidget {
 
 class _FinanceVehiclesTabState extends ConsumerState<FinanceVehiclesTab> {
   String? _selectedVehicleId;
+  final Map<String, bool> _showAllFillings = {};
 
   @override
   Widget build(BuildContext context) {
@@ -458,6 +459,16 @@ class _FinanceVehiclesTabState extends ConsumerState<FinanceVehiclesTab> {
                               style: TextStyle(
                                   fontSize: 10, color: Colors.grey.shade500),
                             ),
+                          Text(
+                            stats.lastOdometer != null &&
+                                    stats.lastOdometer! > 0
+                                ? 'di ${stats.lastOdometer!.toStringAsFixed(0)} km'
+                                : 'di km -',
+                            style: TextStyle(
+                                fontSize: 10,
+                                color: Colors.grey.shade600,
+                                fontWeight: FontWeight.w500),
+                          ),
                         ],
                       ),
                     ),
@@ -522,42 +533,91 @@ class _FinanceVehiclesTabState extends ConsumerState<FinanceVehiclesTab> {
                   ),
                 );
               }
+              final showAll = _showAllFillings[vehicle.id] ?? false;
+              final visibleCount =
+                  showAll ? fillings.length : (fillings.length > 10 ? 10 : fillings.length);
+
               return Column(
-                children: fillings.take(3).map((f) {
-                  return Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.check_circle_outline,
-                                size: 14, color: Colors.green),
-                            const SizedBox(width: 6),
-                            Text(
-                              DateFormat('d MMM yyyy', 'id_ID')
-                                  .format(f.tanggal),
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '${f.liter.toStringAsFixed(1)}L',
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.grey.shade700,
-                                  fontWeight: FontWeight.w500),
-                            ),
-                          ],
-                        ),
-                        Text(
-                          currency.format(f.totalBiaya.round()),
-                          style: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.bold),
-                        ),
-                      ],
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (int i = 0; i < visibleCount; i++) ...[
+                    Builder(
+                      builder: (context) {
+                        final f = fillings[i];
+                        final prev =
+                            (i + 1 < fillings.length) ? fillings[i + 1] : null;
+                        final odoText =
+                            f.odometer != null && f.odometer! > 0
+                                ? '${f.odometer!.toStringAsFixed(0)} km'
+                                : 'km -';
+                        String deltaText = '';
+                        if (f.odometer != null &&
+                            f.odometer! > 0 &&
+                            prev?.odometer != null &&
+                            prev!.odometer! > 0 &&
+                            f.odometer! > prev.odometer!) {
+                          final delta = f.odometer! - prev.odometer!;
+                          deltaText = ' (+${delta.toStringAsFixed(0)} km)';
+                        }
+
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.check_circle_outline,
+                                        size: 14, color: Colors.green),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        '${DateFormat('d MMM yyyy', 'id_ID').format(f.tanggal)} · ${f.liter.toStringAsFixed(1)}L · $odoText$deltaText',
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            color: Colors.grey.shade800),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                currency.format(f.totalBiaya.round()),
+                                style: const TextStyle(
+                                    fontSize: 12, fontWeight: FontWeight.bold),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
                     ),
-                  );
-                }).toList(),
+                  ],
+                  if (fillings.length > 10)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: () {
+                          setState(() {
+                            _showAllFillings[vehicle.id] = !showAll;
+                          });
+                        },
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: Text(
+                          showAll
+                              ? 'Ringkas'
+                              : 'Lihat semua (${fillings.length})',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      ),
+                    ),
+                ],
               );
             },
             loading: () => const SizedBox.shrink(),
