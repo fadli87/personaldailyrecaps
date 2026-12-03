@@ -44,6 +44,39 @@ void main() {
         record_id TEXT NOT NULL
       )
     ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS daily_recap (
+        id TEXT PRIMARY KEY,
+        tanggal TEXT UNIQUE,
+        is_synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS daily_order (
+        id TEXT PRIMARY KEY,
+        daily_recap_id TEXT NOT NULL,
+        urutan INTEGER NOT NULL DEFAULT 0,
+        income REAL NOT NULL DEFAULT 0,
+        is_synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS daily_extra (
+        daily_recap_id TEXT PRIMARY KEY,
+        tip REAL NOT NULL DEFAULT 0,
+        insentif REAL NOT NULL DEFAULT 0,
+        is_synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS petty_cash_item (
+        id TEXT PRIMARY KEY,
+        daily_recap_id TEXT NOT NULL,
+        denom TEXT NOT NULL,
+        qty INTEGER NOT NULL DEFAULT 0,
+        is_synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
     await LocalDb.ensureSchemaForTesting(db);
     LocalDb.setMockDatabase(db);
 
@@ -390,5 +423,132 @@ void main() {
     expect(tables.containsKey('sync_failures'), isTrue);
     expect(counts['accounts'], 3);
     expect(counts['transactions'], 1);
+  });
+
+  test('0.7a single-flight lock menggabungkan dua sync paralel menjadi satu eksekusi',
+      () async {
+    int runCount = 0;
+    Future<void> fakeRunner() async {
+      runCount++;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    }
+
+    await Future.wait([
+      SyncService.singleFlightSync(fakeRunner),
+      SyncService.singleFlightSync(fakeRunner),
+      SyncService.singleFlightSync(fakeRunner),
+    ]);
+
+    expect(runCount, 1);
+
+    // Panggilan berikutnya setelah selesai harus berjalan normal kembali
+    await SyncService.singleFlightSync(fakeRunner);
+    expect(runCount, 2);
+  });
+
+  test('0.7b daily_recap push memakai onConflict=tanggal dan rekonsiliasi id server ke tabel anak',
+      () async {
+    await db.insert('daily_recap', {
+      'id': 'local-recap-1',
+      'tanggal': '2026-12-02',
+      'is_synced': 0,
+    });
+    await db.insert('daily_order', {
+      'id': 'order-1',
+      'daily_recap_id': 'local-recap-1',
+      'urutan': 1,
+      'income': 15000,
+      'is_synced': 0,
+    });
+    await db.insert('daily_extra', {
+      'daily_recap_id': 'local-recap-1',
+      'tip': 5000,
+      'insentif': 0,
+      'is_synced': 0,
+    });
+    await db.insert('petty_cash_item', {
+      'id': 'pci-1',
+      'daily_recap_id': 'local-recap-1',
+      'denom': '50000',
+      'qty': 2,
+      'is_synced': 0,
+    });
+
+    // Simulasikan rekonsiliasi ke id server saat bentrok tanggal
+    await SyncService.reconcileDailyRecapId(
+      db,
+      oldId: 'local-recap-1',
+      newId: 'server-recap-99',
+    );
+
+    final recaps = await db.query('daily_recap');
+    expect(recaps.length, 1);
+    expect(recaps.first['id'], 'server-recap-99');
+
+    final orders = await db.query('daily_order');
+    expect(orders.first['daily_recap_id'], 'server-recap-99');
+    final extras = await db.query('daily_extra');
+    expect(extras.first['daily_recap_id'], 'server-recap-99');
+    final pcis = await db.query('petty_cash_item');
+    expect(pcis.first['daily_recap_id'], 'server-recap-99');
+
+    // Push daily_recap mengirim onConflict: 'tanggal'
+    String? receivedOnConflict;
+    final failures = await SyncService.pushTableWithAdapter(
+      db,
+      'daily_recap',
+      (table, data, onConflict) async {
+        receivedOnConflict = onConflict;
+      },
+    );
+    expect(failures, 0);
+    expect(receivedOnConflict, 'tanggal');
+  });
+
+  test('0.7c cleanupStaleSyncFailures membersihkan kegagalan basi yang sudah is_synced=1',
+      () async {
+    await db.insert('daily_recap', {
+      'id': 'bdc167a7-1111-2222-3333-444444444444',
+      'tanggal': '2026-12-02',
+      'is_synced': 1,
+    });
+    await db.insert('sync_failures', {
+      'table_name': 'daily_recap',
+      'record_id': 'bdc167a7-1111-2222-3333-444444444444',
+      'error_code': '23505',
+      'error_message': 'duplicate key daily_recap_tanggal_key',
+      'attempts': 1,
+      'updated_at': DateTime.now().toIso8601String(),
+    });
+
+    // Kegagalan nyata (baris masih is_synced = 0) harus tetap dipertahankan
+    final nowIso = DateTime.now().toIso8601String();
+    await db.insert('transactions', {
+      'id': 'tx-real-fail',
+      'tanggal': '2026-12-02',
+      'kind': 'expense',
+      'amount': 10000,
+      'account_id': tunai.id,
+      'activity': 'pribadi',
+      'status': 'cleared',
+      'created_at': nowIso,
+      'updated_at': nowIso,
+      'is_synced': 0,
+    });
+    await db.insert('sync_failures', {
+      'table_name': 'transactions',
+      'record_id': 'tx-real-fail',
+      'error_code': '400',
+      'error_message': 'bad request',
+      'attempts': 1,
+      'updated_at': DateTime.now().toIso8601String(),
+    });
+
+    final removed = await SyncService.cleanupStaleSyncFailures(db);
+    expect(removed, 1);
+
+    final status = await SyncService.getSyncStatus(db);
+    expect(status.failures.length, 1);
+    expect(status.failures.first.recordId, 'tx-real-fail');
   });
 }

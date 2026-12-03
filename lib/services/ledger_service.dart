@@ -535,6 +535,33 @@ class LedgerService {
       ..['is_synced'] = 0;
 
     if (existing.isEmpty) {
+      // Poin O: Jika motor belum punya log sebelumnya dan odo_initial <= 0,
+      // perlakukan log pertama sebagai titik awal odometer (km = 0) dan isi odo_initial.
+      final anyLogs = await db.query(
+        'vehicle_logs',
+        columns: ['id'],
+        where: 'vehicle_id = ? AND deleted_at IS NULL',
+        whereArgs: [log.vehicleId],
+        limit: 1,
+      );
+      if (anyLogs.isEmpty && log.odoEnd > 0) {
+        final v = await getVehicleById(log.vehicleId);
+        if (v != null && v.odoInitial <= 0) {
+          data['km_kanvasing'] = 0.0;
+          data['km_ojol'] = 0.0;
+          data['km_pribadi'] = 0.0;
+          await db.update(
+            'vehicles',
+            {
+              'odo_initial': log.odoEnd,
+              'updated_at': now,
+              'is_synced': 0,
+            },
+            where: 'id = ?',
+            whereArgs: [log.vehicleId],
+          );
+        }
+      }
       await db.insert('vehicle_logs', data);
     } else {
       // PENTING (Tahap 0.2): Pertahankan id & created_at yang sudah ada agar tidak

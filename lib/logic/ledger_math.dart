@@ -289,6 +289,8 @@ WorkResultSummary computeWorkResult(
 
 /// Menghitung jarak tempuh aman (>= 0) dari kumpulan log odometer kendaraan.
 /// Mengabaikan baris dengan odoEnd <= 0 agar tidak pernah menghasilkan nilai negatif (Tahap 1 Poin I).
+/// Memperlakukan log pertama saat `previousOdoBeforePeriod <= 0` sebagai titik awal odometer (Tahap 1 Poin O),
+/// dan membatasi `kmTotal` agar tidak melebihi selisih odometer yang masuk akal.
 double computeSafeDistanceKm({
   required List<({double odoEnd, double kmTotal})> orderedLogs,
   double? previousOdoBeforePeriod,
@@ -299,17 +301,25 @@ double computeSafeDistanceKm({
       : null;
 
   for (final log in orderedLogs) {
-    if (log.kmTotal > 0) {
-      totalKm += log.kmTotal;
-      if (log.odoEnd > 0) prevOdo = log.odoEnd;
-      continue;
-    }
     if (log.odoEnd <= 0) {
       // Abaikan hari dengan odometer akhir 0 agar tidak menghasilkan km negatif
+      if (log.kmTotal > 0 && log.kmTotal <= 300) {
+        totalKm += log.kmTotal;
+      }
       continue;
     }
-    if (prevOdo != null && log.odoEnd > prevOdo) {
-      totalKm += (log.odoEnd - prevOdo);
+
+    // Log pertama saat odo_initial == 0 adalah titik awal odometer, bukan jarak tempuh harian.
+    if (prevOdo == null) {
+      prevOdo = log.odoEnd;
+      continue;
+    }
+
+    final odoDiff = log.odoEnd > prevOdo ? (log.odoEnd - prevOdo) : 0.0;
+    if (log.kmTotal > 0) {
+      totalKm += (odoDiff > 0 && log.kmTotal > odoDiff) ? odoDiff : log.kmTotal;
+    } else if (odoDiff > 0) {
+      totalKm += odoDiff;
     }
     prevOdo = log.odoEnd;
   }

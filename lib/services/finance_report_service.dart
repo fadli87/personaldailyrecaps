@@ -1,7 +1,122 @@
 import '../logic/ledger_math.dart';
+import '../models/vehicle_log.dart';
 import 'category_service.dart';
 import 'ledger_service.dart';
 import 'local_db.dart';
+
+class VehicleTelemetrySummary {
+  final String vehicleId;
+  final String vehicleName;
+  final double distanceKm;
+  final double fuelLiters;
+  final int fuelCost;
+  final int serviceCost;
+  final double? efficiencyKmPerLiter;
+  final int? costPerKm;
+  final double tankSurplusLiters;
+
+  const VehicleTelemetrySummary({
+    required this.vehicleId,
+    required this.vehicleName,
+    required this.distanceKm,
+    required this.fuelLiters,
+    required this.fuelCost,
+    required this.serviceCost,
+    this.efficiencyKmPerLiter,
+    this.costPerKm,
+    required this.tankSurplusLiters,
+  });
+}
+
+class VehicleDailyReportRow {
+  final String vehicleId;
+  final String vehicleName;
+  final DateTime tanggal;
+  final double? odoEnd;
+  final double? kmDaily;
+  final double fuelLiters;
+  final int fuelCost;
+  final int? costPerKm;
+  final List<String> serviceNames;
+  final int serviceCost;
+  final String note;
+  final List<String> anomalies;
+  final VehicleLog? rawLog;
+
+  const VehicleDailyReportRow({
+    required this.vehicleId,
+    required this.vehicleName,
+    required this.tanggal,
+    this.odoEnd,
+    this.kmDaily,
+    this.fuelLiters = 0,
+    this.fuelCost = 0,
+    this.costPerKm,
+    this.serviceNames = const [],
+    this.serviceCost = 0,
+    this.note = '',
+    this.anomalies = const [],
+    this.rawLog,
+  });
+
+  bool get hasAnomaly => anomalies.isNotEmpty;
+}
+
+class VehicleDailyReport {
+  final List<VehicleDailyReportRow> rows;
+  final double totalKm;
+  final double totalLiters;
+  final int totalFuelCost;
+  final int totalServiceCost;
+  final int? avgCostPerKm;
+  final double? periodEfficiencyKmPerLiter;
+
+  const VehicleDailyReport({
+    required this.rows,
+    required this.totalKm,
+    required this.totalLiters,
+    required this.totalFuelCost,
+    required this.totalServiceCost,
+    this.avgCostPerKm,
+    this.periodEfficiencyKmPerLiter,
+  });
+
+  String toCsv() {
+    final sb = StringBuffer();
+    sb.writeln(
+        'Tanggal,Kendaraan,Odometer Akhir,Km Hari Itu,Liter BBM,Biaya BBM (Rp),Biaya/Km (Rp),Servis,Biaya Servis (Rp),Catatan,Anomali');
+    String esc(String v) {
+      if (v.contains(',') || v.contains('"') || v.contains('\n')) {
+        return '"${v.replaceAll('"', '""')}"';
+      }
+      return v;
+    }
+
+    for (final r in rows) {
+      final dateStr = r.tanggal.toIso8601String().split('T').first;
+      final odoStr = r.odoEnd != null ? r.odoEnd!.toStringAsFixed(1) : '-';
+      final kmStr = r.kmDaily != null ? r.kmDaily!.toStringAsFixed(1) : '-';
+      final literStr = r.fuelLiters > 0 ? r.fuelLiters.toStringAsFixed(2) : '0';
+      final cpkStr = r.costPerKm != null ? r.costPerKm.toString() : '-';
+      final srvStr = r.serviceNames.join('; ');
+      final anomStr = r.anomalies.join('; ');
+      sb.writeln([
+        dateStr,
+        esc(r.vehicleName),
+        odoStr,
+        kmStr,
+        literStr,
+        r.fuelCost.toString(),
+        cpkStr,
+        esc(srvStr),
+        r.serviceCost.toString(),
+        esc(r.note),
+        esc(anomStr),
+      ].join(','));
+    }
+    return sb.toString();
+  }
+}
 
 class FinanceMonthSummary {
   final DateTime month;
@@ -480,5 +595,309 @@ class FinanceReportService {
       if (l > 0) totalLiter += l;
     }
     return totalLiter < 0 ? 0.0 : totalLiter;
+  }
+
+  /// Menghitung efisiensi km/L periode hanya jika terdapat minimal 2 pengisian BBM
+  /// dengan odometer berbeda (km antara pengisian pertama dan terakhir ÷ liter setelah yang pertama).
+  double? _computeFuelEfficiencyFromFillings(List<Map<String, dynamic>> fillings) {
+    final valid = fillings
+        .where((f) => ((f['odometer'] as num?)?.toDouble() ?? 0.0) > 0)
+        .toList();
+    if (valid.length < 2) return null;
+
+    final firstOdo = (valid.first['odometer'] as num).toDouble();
+    final lastOdo = (valid.last['odometer'] as num).toDouble();
+    if (lastOdo <= firstOdo) return null;
+
+    double litersAfterFirst = 0.0;
+    for (int i = 1; i < valid.length; i++) {
+      final l = (valid[i]['liter'] as num?)?.toDouble() ?? 0.0;
+      if (l > 0) litersAfterFirst += l;
+    }
+    if (litersAfterFirst <= 0) return null;
+    return (lastOdo - firstOdo) / litersAfterFirst;
+  }
+
+  /// Poin Q: Telemetri per kendaraan secara terpisah (tidak pernah menggabungkan km/L antar motor).
+  Future<List<VehicleTelemetrySummary>> getPerVehicleTelemetry(
+    DateTime start,
+    DateTime end,
+  ) async {
+    final db = await LocalDb.instance.database;
+    final vehicles = await ledgerService.getVehicles();
+    if (vehicles.isEmpty) return const [];
+
+    final startStr = start.toIso8601String().split('T').first;
+    final endStr = end.toIso8601String().split('T').first;
+    final hasFuelTable = (await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='fuel_fillings'",
+    ))
+        .isNotEmpty;
+
+    final results = <VehicleTelemetrySummary>[];
+
+    for (final v in vehicles) {
+      final distanceKm = await _computeSafeKmForPeriod(
+        start,
+        end,
+        vehicleId: v.id,
+      );
+
+      double fuelLiters = 0.0;
+      int fuelCost = 0;
+      double? efficiency;
+
+      if (hasFuelTable) {
+        final fuelRows = await db.query(
+          'fuel_fillings',
+          where: 'vehicle_id = ? AND tanggal >= ? AND tanggal <= ?',
+          whereArgs: [v.id, startStr, endStr],
+          orderBy: 'tanggal ASC, created_at ASC',
+        );
+        for (final r in fuelRows) {
+          final l = (r['liter'] as num?)?.toDouble() ?? 0.0;
+          if (l > 0) fuelLiters += l;
+          fuelCost += (r['cost'] as num?)?.toInt() ?? 0;
+        }
+        efficiency = _computeFuelEfficiencyFromFillings(fuelRows);
+      }
+
+      final srvRows = await db.query(
+        'service_records',
+        columns: ['cost'],
+        where: 'vehicle_id = ? AND tanggal >= ? AND tanggal <= ? AND deleted_at IS NULL',
+        whereArgs: [v.id, startStr, endStr],
+      );
+      int serviceCost = 0;
+      for (final s in srvRows) {
+        serviceCost += (s['cost'] as num?)?.toInt() ?? 0;
+      }
+
+      final totalCost = fuelCost + serviceCost;
+      final costPerKm =
+          distanceKm > 0 && totalCost > 0 ? (totalCost / distanceKm).round() : null;
+      final baselineKml = efficiency ?? 45.0;
+      final estimatedUsed = baselineKml > 0 ? (distanceKm / baselineKml) : 0.0;
+
+      results.add(VehicleTelemetrySummary(
+        vehicleId: v.id,
+        vehicleName: v.name,
+        distanceKm: distanceKm,
+        fuelLiters: fuelLiters,
+        fuelCost: fuelCost,
+        serviceCost: serviceCost,
+        efficiencyKmPerLiter: efficiency,
+        costPerKm: costPerKm,
+        tankSurplusLiters: fuelLiters - estimatedUsed,
+      ));
+    }
+
+    return results;
+  }
+
+  /// Poin R: Laporan harian BBM dan km per kendaraan dari ledger (`vehicle_logs`, `fuel_fillings`, `service_records`).
+  Future<VehicleDailyReport> getVehicleDailyReport(
+    DateTime start,
+    DateTime end, {
+    String? vehicleId,
+  }) async {
+    final db = await LocalDb.instance.database;
+    final vehicles = await ledgerService.getVehicles();
+    final targetVehicles = vehicleId == null
+        ? vehicles
+        : vehicles.where((v) => v.id == vehicleId).toList();
+
+    if (targetVehicles.isEmpty) {
+      return const VehicleDailyReport(
+        rows: [],
+        totalKm: 0,
+        totalLiters: 0,
+        totalFuelCost: 0,
+        totalServiceCost: 0,
+      );
+    }
+
+    final startStr = start.toIso8601String().split('T').first;
+    final endStr = end.toIso8601String().split('T').first;
+    final hasFuelTable = (await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='fuel_fillings'",
+    ))
+        .isNotEmpty;
+
+    final allRows = <VehicleDailyReportRow>[];
+    final allFuelForPeriod = <Map<String, dynamic>>[];
+
+    for (final v in targetVehicles) {
+      final logs = await db.query(
+        'vehicle_logs',
+        where:
+            'vehicle_id = ? AND tanggal >= ? AND tanggal <= ? AND deleted_at IS NULL',
+        whereArgs: [v.id, startStr, endStr],
+        orderBy: 'tanggal ASC, created_at ASC',
+      );
+
+      final prevLogRows = await db.query(
+        'vehicle_logs',
+        columns: ['odo_end'],
+        where: 'vehicle_id = ? AND tanggal < ? AND deleted_at IS NULL AND odo_end > 0',
+        whereArgs: [v.id, startStr],
+        orderBy: 'tanggal DESC, created_at DESC',
+        limit: 1,
+      );
+      double? prevOdo = prevLogRows.isNotEmpty
+          ? (prevLogRows.first['odo_end'] as num).toDouble()
+          : (v.odoInitial > 0 ? v.odoInitial : null);
+
+      final fuelRows = hasFuelTable
+          ? await db.query(
+              'fuel_fillings',
+              where: 'vehicle_id = ? AND tanggal >= ? AND tanggal <= ?',
+              whereArgs: [v.id, startStr, endStr],
+              orderBy: 'tanggal ASC, created_at ASC',
+            )
+          : <Map<String, dynamic>>[];
+      allFuelForPeriod.addAll(fuelRows);
+
+      final srvRows = await db.query(
+        'service_records',
+        where:
+            'vehicle_id = ? AND tanggal >= ? AND tanggal <= ? AND deleted_at IS NULL',
+        whereArgs: [v.id, startStr, endStr],
+        orderBy: 'tanggal ASC',
+      );
+
+      final logByDate = <String, Map<String, dynamic>>{};
+      for (final l in logs) {
+        logByDate[l['tanggal'] as String] = l;
+      }
+      final fuelByDate = <String, List<Map<String, dynamic>>>{};
+      for (final f in fuelRows) {
+        final d = f['tanggal'] as String;
+        fuelByDate.putIfAbsent(d, () => []).add(f);
+      }
+      final srvByDate = <String, List<Map<String, dynamic>>>{};
+      for (final s in srvRows) {
+        final d = s['tanggal'] as String;
+        srvByDate.putIfAbsent(d, () => []).add(s);
+      }
+
+      final dates = <String>{
+        ...logByDate.keys,
+        ...fuelByDate.keys,
+        ...srvByDate.keys,
+      }.toList()
+        ..sort();
+
+      for (final dateStr in dates) {
+        final logMap = logByDate[dateStr];
+        final dayFuels = fuelByDate[dateStr] ?? const [];
+        final daySrvs = srvByDate[dateStr] ?? const [];
+        final anomalies = <String>[];
+
+        double? odoEnd;
+        double? kmDaily;
+        VehicleLog? rawLog;
+        final notes = <String>[];
+
+        if (logMap != null) {
+          rawLog = VehicleLog.fromMap(logMap);
+          odoEnd = rawLog.odoEnd;
+          if (rawLog.note != null && rawLog.note!.isNotEmpty) {
+            notes.add(rawLog.note!);
+          }
+          if (odoEnd > 0) {
+            if (prevOdo == null) {
+              // Log pertama motor: titik awal odometer
+              kmDaily = null;
+              prevOdo = odoEnd;
+            } else if (odoEnd < prevOdo) {
+              anomalies.add(
+                  'Odometer turun (${odoEnd.toStringAsFixed(0)} < ${prevOdo.toStringAsFixed(0)})');
+              kmDaily = 0;
+              prevOdo = odoEnd;
+            } else {
+              kmDaily = odoEnd - prevOdo;
+              if (kmDaily > 300) {
+                anomalies.add('Km harian > 300 (${kmDaily.toStringAsFixed(0)} km)');
+              }
+              prevOdo = odoEnd;
+            }
+          }
+        }
+
+        double dayLiter = 0.0;
+        int dayFuelCost = 0;
+        for (final f in dayFuels) {
+          dayLiter += (f['liter'] as num?)?.toDouble() ?? 0.0;
+          dayFuelCost += (f['cost'] as num?)?.toInt() ?? 0;
+          final fOdo = (f['odometer'] as num?)?.toDouble() ?? 0.0;
+          if (logMap == null) {
+            anomalies.add('Isi BBM tanpa log km pada hari ini');
+          } else if (odoEnd != null && fOdo > 0 && (fOdo - odoEnd).abs() > 5) {
+            anomalies.add(
+                'Odometer BBM (${fOdo.toStringAsFixed(0)}) selisih > 5 km dari log (${odoEnd.toStringAsFixed(0)})');
+          }
+          final fNote = f['note'] as String?;
+          if (fNote != null && fNote.isNotEmpty) notes.add(fNote);
+        }
+
+        final srvNames = <String>[];
+        int daySrvCost = 0;
+        for (final s in daySrvs) {
+          daySrvCost += (s['cost'] as num?)?.toInt() ?? 0;
+          final sNote = s['note'] as String?;
+          srvNames.add(sNote != null && sNote.isNotEmpty ? sNote : 'Servis');
+        }
+
+        final costPerKm = (kmDaily != null && kmDaily > 0 && dayFuelCost > 0)
+            ? (dayFuelCost / kmDaily).round()
+            : null;
+
+        allRows.add(VehicleDailyReportRow(
+          vehicleId: v.id,
+          vehicleName: v.name,
+          tanggal: DateTime.parse(dateStr),
+          odoEnd: odoEnd,
+          kmDaily: kmDaily,
+          fuelLiters: dayLiter,
+          fuelCost: dayFuelCost,
+          costPerKm: costPerKm,
+          serviceNames: srvNames,
+          serviceCost: daySrvCost,
+          note: notes.join(' | '),
+          anomalies: anomalies.toSet().toList(),
+          rawLog: rawLog,
+        ));
+      }
+    }
+
+    allRows.sort((a, b) => b.tanggal.compareTo(a.tanggal));
+
+    double totalKm = 0.0;
+    double totalLiters = 0.0;
+    int totalFuelCost = 0;
+    int totalServiceCost = 0;
+    for (final r in allRows) {
+      if (r.kmDaily != null && r.kmDaily! > 0) totalKm += r.kmDaily!;
+      totalLiters += r.fuelLiters;
+      totalFuelCost += r.fuelCost;
+      totalServiceCost += r.serviceCost;
+    }
+
+    final avgCostPerKm =
+        totalKm > 0 && totalFuelCost > 0 ? (totalFuelCost / totalKm).round() : null;
+    final periodEfficiency = vehicleId != null
+        ? _computeFuelEfficiencyFromFillings(allFuelForPeriod)
+        : null;
+
+    return VehicleDailyReport(
+      rows: allRows,
+      totalKm: totalKm,
+      totalLiters: totalLiters,
+      totalFuelCost: totalFuelCost,
+      totalServiceCost: totalServiceCost,
+      avgCostPerKm: avgCostPerKm,
+      periodEfficiencyKmPerLiter: periodEfficiency,
+    );
   }
 }

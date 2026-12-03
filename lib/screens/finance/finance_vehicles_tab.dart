@@ -914,6 +914,17 @@ class _FinanceVehiclesTabState extends ConsumerState<FinanceVehiclesTab> {
               final jupiterOdo = double.tryParse(jupiterOdoCtrl.text) ?? 0;
               final aeroxOdo = double.tryParse(aeroxOdoCtrl.text) ?? 0;
 
+              if (jupiterOdo <= 0 || aeroxOdo <= 0) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Odometer awal kedua motor wajib diisi (> 0 km).'),
+                    backgroundColor: Colors.red,
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+                return;
+              }
+
               await ledgerService.saveVehicle(
                 Vehicle.create(name: 'Jupiter Z', odoInitial: jupiterOdo),
               );

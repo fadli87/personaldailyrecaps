@@ -8,6 +8,8 @@ import '../providers/recap_providers.dart';
 import '../providers/finance_providers.dart';
 import '../services/finance_report_service.dart';
 import '../models/saldo_mutation.dart';
+import '../models/vehicle.dart';
+import 'finance/vehicle_log_sheet.dart';
 import 'home_screen.dart' show currency;
 
 class ReportScreen extends ConsumerStatefulWidget {
@@ -23,6 +25,10 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
 
   bool _isLoading = true;
   LedgerPeriodReport? _ledgerReport;
+  List<VehicleTelemetrySummary> _perVehicleTelemetry = [];
+  List<Vehicle> _vehicles = [];
+  String? _selectedDailyVehicleId;
+  VehicleDailyReport? _vehicleDailyReport;
   Map<String, double> _platformData = {};
   String? _error;
 
@@ -46,13 +52,25 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
     try {
       final service = ref.read(recapServiceProvider);
       final reportService = ref.read(financeReportServiceProvider);
+      final ledgerService = ref.read(ledgerServiceProvider);
       final ledgerReport =
           await reportService.getPeriodReport(_startDate, _endDate);
+      final perVehicle =
+          await reportService.getPerVehicleTelemetry(_startDate, _endDate);
+      final vehicles = await ledgerService.getVehicles();
+      final vehicleDaily = await reportService.getVehicleDailyReport(
+        _startDate,
+        _endDate,
+        vehicleId: _selectedDailyVehicleId,
+      );
       final selectedAcc = ref.read(selectedAccountProvider);
       final mutations =
           await service.getWalletMutations(selectedAcc, _startDate, _endDate);
       setState(() {
         _ledgerReport = ledgerReport;
+        _perVehicleTelemetry = perVehicle;
+        _vehicles = vehicles;
+        _vehicleDailyReport = vehicleDaily;
         _platformData = ledgerReport.incomeByCategory;
         _mutations = mutations;
         _isLoading = false;
@@ -333,6 +351,11 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
                                 label: Text('Mutasi Rekening'),
                                 icon: Icon(Icons.receipt_long_outlined),
                               ),
+                              ButtonSegment<int>(
+                                value: 2,
+                                label: Text('Kendaraan Harian'),
+                                icon: Icon(Icons.two_wheeler_outlined),
+                              ),
                             ],
                             selected: {activeTab},
                             onSelectionChanged: (set) {
@@ -427,8 +450,10 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
                               ),
                             ),
                           ),
-                        ] else ...[
+                        ] else if (activeTab == 1) ...[
                           _buildMutationTab(isDesktop, selectedAccount),
+                        ] else ...[
+                          _buildVehicleDailyTab(isDesktop),
                         ],
                         const SizedBox(height: 24),
                         Center(
@@ -837,6 +862,12 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
 
   Widget _buildVehicleCard(
       double totalKm, double totalLiter, double efisiensi) {
+    final isPrivacy = ref.watch(privacyModeProvider);
+    final list = _perVehicleTelemetry;
+    final combinedKm = list.fold<double>(0.0, (s, e) => s + e.distanceKm);
+    final combinedCost =
+        list.fold<int>(0, (s, e) => s + e.fuelCost + e.serviceCost);
+
     return Container(
       decoration: BoxDecoration(
         gradient: const LinearGradient(
@@ -857,29 +888,328 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'PERFORMA KENDARAAN PERIODE',
+            'PERFORMA KENDARAAN PER MOTOR',
             style: TextStyle(
                 color: Colors.white54,
                 fontSize: 11,
                 fontWeight: FontWeight.bold,
                 letterSpacing: 1),
           ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              _vehicleItem(Icons.speed, '${totalKm.toStringAsFixed(1)} KM',
-                  'Jarak Tempuh'),
-              _vehicleItem(Icons.local_gas_station,
-                  '${totalLiter.toStringAsFixed(1)} L', 'BBM Terpakai'),
-              _vehicleItem(Icons.eco, '${efisiensi.toStringAsFixed(1)} KM/L',
-                  'Efisiensi Rata2',
-                  color: Colors.greenAccent),
+          const SizedBox(height: 14),
+          if (list.isEmpty)
+            const Text('Belum ada data kendaraan.',
+                style: TextStyle(color: Colors.white70, fontSize: 12))
+          else ...[
+            for (final v in list) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.06),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          v.vehicleName,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                          ),
+                        ),
+                        Text(
+                          'Biaya BBM: ${isPrivacy ? 'Rp ••••••' : currency.format(v.fuelCost)}',
+                          style: const TextStyle(
+                              color: Colors.white70, fontSize: 11),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        _vehicleItem(Icons.speed,
+                            '${v.distanceKm.toStringAsFixed(1)} KM', 'Jarak'),
+                        _vehicleItem(Icons.local_gas_station,
+                            '${v.fuelLiters.toStringAsFixed(1)} L', 'BBM'),
+                        _vehicleItem(
+                          Icons.eco,
+                          v.efficiencyKmPerLiter != null
+                              ? '${v.efficiencyKmPerLiter!.toStringAsFixed(1)} KM/L'
+                              : '-',
+                          'Efisiensi',
+                          color: Colors.greenAccent,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
             ],
-          ),
+            if (list.length > 1)
+              Text(
+                'Total gabungan: ${combinedKm.toStringAsFixed(1)} km • Biaya kendaraan ${isPrivacy ? 'Rp ••••••' : currency.format(combinedCost)}',
+                style: const TextStyle(color: Colors.white54, fontSize: 11),
+              ),
+          ],
         ],
       ),
     );
+  }
+
+  Widget _buildVehicleDailyTab(bool isDesktop) {
+    final isPrivacy = ref.watch(privacyModeProvider);
+    final report = _vehicleDailyReport;
+    String fmtRp(int v) => isPrivacy ? 'Rp ••••••' : currency.format(v);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          elevation: 2,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Filter Kendaraan',
+                      style:
+                          TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                    ElevatedButton.icon(
+                      icon: const Icon(Icons.download_outlined, size: 18),
+                      label: const Text('Ekspor CSV'),
+                      onPressed: report == null || report.rows.isEmpty
+                          ? null
+                          : _exportVehicleDailyCsv,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.blue.shade700,
+                        foregroundColor: Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Semua'),
+                      selected: _selectedDailyVehicleId == null,
+                      onSelected: (_) {
+                        setState(() => _selectedDailyVehicleId = null);
+                        _loadData();
+                      },
+                    ),
+                    ..._vehicles.map((v) => ChoiceChip(
+                          label: Text(v.name),
+                          selected: _selectedDailyVehicleId == v.id,
+                          onSelected: (_) {
+                            setState(() => _selectedDailyVehicleId = v.id);
+                            _loadData();
+                          },
+                        )),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          elevation: 2,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: report == null || report.rows.isEmpty
+                ? const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 28),
+                    child: Center(
+                      child: Text(
+                        'Belum ada log km, pengisian BBM, atau servis pada periode ini.',
+                        style: TextStyle(color: Colors.grey),
+                      ),
+                    ),
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: DataTable(
+                          columnSpacing: 14,
+                          columns: [
+                            const DataColumn(label: Text('Tanggal')),
+                            if (_selectedDailyVehicleId == null)
+                              const DataColumn(label: Text('Motor')),
+                            const DataColumn(label: Text('Odo Akhir')),
+                            const DataColumn(label: Text('Km Hari')),
+                            const DataColumn(label: Text('BBM (L)')),
+                            const DataColumn(label: Text('Biaya BBM')),
+                            const DataColumn(label: Text('Biaya/km')),
+                            const DataColumn(label: Text('Servis')),
+                            const DataColumn(label: Text('Catatan')),
+                            const DataColumn(label: Text('Anomali')),
+                          ],
+                          rows: [
+                            ...report.rows.map((r) {
+                              final dateText =
+                                  DateFormat('dd/MM/yy').format(r.tanggal);
+                              final srvText = r.serviceNames.isEmpty
+                                  ? '-'
+                                  : '${r.serviceNames.join(', ')} (${fmtRp(r.serviceCost)})';
+                              return DataRow(
+                                onSelectChanged: (_) async {
+                                  final v = _vehicles.firstWhere(
+                                    (veh) => veh.id == r.vehicleId,
+                                    orElse: () => Vehicle.create(
+                                        name: r.vehicleName),
+                                  );
+                                  final updated =
+                                      await showModalBottomSheet<bool>(
+                                    context: context,
+                                    isScrollControlled: true,
+                                    shape: const RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.vertical(
+                                          top: Radius.circular(20)),
+                                    ),
+                                    builder: (_) => VehicleLogSheet(
+                                      vehicle: v,
+                                      existingLog: r.rawLog,
+                                    ),
+                                  );
+                                  if (updated == true) _loadData();
+                                },
+                                cells: [
+                                  DataCell(Text(dateText)),
+                                  if (_selectedDailyVehicleId == null)
+                                    DataCell(Text(r.vehicleName)),
+                                  DataCell(Text(r.odoEnd != null
+                                      ? r.odoEnd!.toStringAsFixed(0)
+                                      : '-')),
+                                  DataCell(Text(r.kmDaily != null
+                                      ? r.kmDaily!.toStringAsFixed(1)
+                                      : '-')),
+                                  DataCell(Text(r.fuelLiters > 0
+                                      ? r.fuelLiters.toStringAsFixed(2)
+                                      : '-')),
+                                  DataCell(Text(r.fuelCost > 0
+                                      ? fmtRp(r.fuelCost)
+                                      : '-')),
+                                  DataCell(Text(r.costPerKm != null
+                                      ? fmtRp(r.costPerKm!)
+                                      : '-')),
+                                  DataCell(Text(srvText)),
+                                  DataCell(
+                                      Text(r.note.isEmpty ? '-' : r.note)),
+                                  DataCell(
+                                    r.hasAnomaly
+                                        ? Tooltip(
+                                            message: r.anomalies.join('\n'),
+                                            child: const Icon(
+                                              Icons.warning_amber_rounded,
+                                              color: Colors.orange,
+                                              size: 20,
+                                            ),
+                                          )
+                                        : const Text('-'),
+                                  ),
+                                ],
+                              );
+                            }),
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 24),
+                      Wrap(
+                        spacing: 16,
+                        runSpacing: 8,
+                        children: [
+                          Text(
+                            'Total Km: ${report.totalKm.toStringAsFixed(1)} km',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          Text(
+                            'Total BBM: ${report.totalLiters.toStringAsFixed(2)} L',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          Text(
+                            'Total Biaya BBM: ${fmtRp(report.totalFuelCost)}',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          Text(
+                            'Rata-rata Biaya/km: ${report.avgCostPerKm != null ? fmtRp(report.avgCostPerKm!) : '-'}',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          Text(
+                            'Efisiensi Periode: ${report.periodEfficiencyKmPerLiter != null ? '${report.periodEfficiencyKmPerLiter!.toStringAsFixed(1)} km/L' : '-'}',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF2E7D32)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _exportVehicleDailyCsv() async {
+    final report = _vehicleDailyReport;
+    if (report == null) return;
+    final csv = report.toCsv();
+    final vehicleLabel = _selectedDailyVehicleId == null
+        ? 'semua'
+        : _vehicles
+            .firstWhere((v) => v.id == _selectedDailyVehicleId,
+                orElse: () => Vehicle.create(name: 'motor'))
+            .name
+            .toLowerCase()
+            .replaceAll(' ', '_');
+    final startStr = DateFormat('yyyyMMdd').format(_startDate);
+    final endStr = DateFormat('yyyyMMdd').format(_endDate);
+    final fileName = 'kendaraan_harian_${vehicleLabel}_${startStr}_$endStr.csv';
+
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final file = File('${dir.path}${Platform.pathSeparator}$fileName');
+      await file.writeAsString(csv);
+      await Clipboard.setData(ClipboardData(text: csv));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('CSV tersimpan ke ${file.path} & disalin ke clipboard'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (e) {
+      await Clipboard.setData(ClipboardData(text: csv));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('CSV disalin ke clipboard (gagal tulis file: $e)'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    }
   }
 
   Widget _vehicleItem(IconData icon, String value, String label,

@@ -88,6 +88,7 @@ class _VehicleLogSheetState extends ConsumerState<VehicleLogSheet> {
   }
 
   double get _currentDiff {
+    if (_previousOdo <= 0) return 0;
     final odo = double.tryParse(_odoEndController.text) ?? _previousOdo;
     return odo >= _previousOdo ? odo - _previousOdo : 0;
   }
@@ -124,6 +125,35 @@ class _VehicleLogSheetState extends ConsumerState<VehicleLogSheet> {
       if (confirm != true) return;
     }
 
+    final dailyKm =
+        (_previousOdo > 0 && odoEnd >= _previousOdo) ? (odoEnd - _previousOdo) : 0.0;
+    if (dailyKm > 300) {
+      if (!mounted) return;
+      final confirmLarge = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Jarak Harian Besar'),
+          content: Text(
+            'Selisih jarak hari ini mencapai ${dailyKm.toStringAsFixed(1)} km. Pastikan angka odometer ($odoEnd km) sudah benar dan bukan salah ketik.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Periksa Ulang'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.orange.shade800),
+              child: const Text('Sudah Benar, Simpan',
+                  style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      );
+      if (confirmLarge != true) return;
+    }
+
     setState(() => _isLoading = true);
 
     try {
@@ -134,7 +164,7 @@ class _VehicleLogSheetState extends ConsumerState<VehicleLogSheet> {
               odoEnd: odoEnd,
               kmKanvasing: 0,
               kmOjol: 0,
-              kmPribadi: (odoEnd >= _previousOdo) ? (odoEnd - _previousOdo) : 0,
+              kmPribadi: dailyKm,
               jamOnlineOjol: null,
               note: _noteController.text.trim().isEmpty
                   ? null
@@ -146,7 +176,7 @@ class _VehicleLogSheetState extends ConsumerState<VehicleLogSheet> {
               odoEnd: odoEnd,
               kmKanvasing: 0,
               kmOjol: 0,
-              kmPribadi: (odoEnd >= _previousOdo) ? (odoEnd - _previousOdo) : 0,
+              kmPribadi: dailyKm,
               jamOnlineOjol: null,
               note: _noteController.text.trim().isEmpty
                   ? null

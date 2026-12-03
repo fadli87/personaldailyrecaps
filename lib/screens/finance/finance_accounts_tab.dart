@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/account.dart';
 import '../../providers/finance_providers.dart';
+import '../../services/debt_service.dart';
 import '../home_screen.dart' show currency;
 import 'account_form_sheet.dart';
 
@@ -127,24 +128,51 @@ class FinanceAccountsTab extends ConsumerWidget {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Total Saldo Semua Rekening',
-                            style:
-                                TextStyle(fontSize: 12, color: Colors.black54),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            currency.format(totalBalance),
-                            style: const TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF0F172A),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Total Saldo Semua Rekening (Net Worth)',
+                              style:
+                                  TextStyle(fontSize: 12, color: Colors.black54),
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 4),
+                            Text(
+                              ref.watch(privacyModeProvider)
+                                  ? 'Rp ••••••'
+                                  : currency.format(totalBalance),
+                              style: const TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF0F172A),
+                              ),
+                            ),
+                            FutureBuilder<DebtSummaryInfo>(
+                              future: DebtService().getDebtSummary(),
+                              builder: (context, snap) {
+                                final debtRem =
+                                    snap.data?.totalRemaining ?? 0;
+                                final afterDebt = totalBalance - debtRem;
+                                final isPrivacy =
+                                    ref.watch(privacyModeProvider);
+                                return Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    'Setelah hutang: ${isPrivacy ? 'Rp ••••••' : currency.format(afterDebt)}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: afterDebt >= 0
+                                          ? Colors.blueGrey.shade700
+                                          : Colors.red.shade700,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
                       ),
                       ElevatedButton.icon(
                         onPressed: () => _openAccountSheet(context),

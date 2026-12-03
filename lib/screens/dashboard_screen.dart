@@ -65,11 +65,6 @@ class DashboardScreen extends ConsumerWidget {
           data: (snapshot) {
             final dailyPoints = snapshot.last7Days.dailyPoints;
 
-            // Telemetri kendaraan 7 hari terakhir murni dari ledger (selalu >= 0)
-            final weeklyJarak = snapshot.last7Days.totalKm;
-            final weeklyLiterMasuk = snapshot.last7Days.totalLiter;
-            final weeklyLiterTerpakai = weeklyLiterMasuk;
-
             return LayoutBuilder(
               builder: (context, constraints) {
                 final isDesktop = constraints.maxWidth > 850;
@@ -96,13 +91,8 @@ class DashboardScreen extends ConsumerWidget {
                     _buildGoalDashboardCard(context, ref),
                     const SizedBox(height: 24),
 
-                    // --- SECTION 2: VEHICLE TELEMETRY CARD (DARI VEHICLE_LOGS & FUEL_FILLINGS) ---
-                    _buildVehicleTelemetry(
-                      weeklyJarak,
-                      weeklyLiterTerpakai,
-                      weeklyLiterMasuk,
-                      ref,
-                    ),
+                    // --- SECTION 2: VEHICLE TELEMETRY PER KENDARAAN (POIN Q) ---
+                    const _PerVehicleTelemetryCard(),
                     const SizedBox(height: 24),
 
                     // --- SECTION 3: CHARTS (100% BERBASIS LEDGER) ---
@@ -235,7 +225,22 @@ class DashboardScreen extends ConsumerWidget {
             ],
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 8),
+        Consumer(
+          builder: (context, ref, _) {
+            final isPrivacy = ref.watch(privacyModeProvider);
+            return IconButton(
+              tooltip: isPrivacy ? 'Tampilkan Nominal' : 'Mode Privasi (Sembunyikan Nominal)',
+              icon: Icon(
+                isPrivacy ? Icons.visibility_off_rounded : Icons.visibility_rounded,
+                size: 20,
+                color: isPrivacy ? Colors.orange.shade700 : Colors.blueGrey.shade600,
+              ),
+              onPressed: () => ref.read(privacyModeProvider.notifier).toggle(),
+            );
+          },
+        ),
+        const SizedBox(width: 4),
         Consumer(
           builder: (context, ref, _) {
             final syncAsync = ref.watch(syncStatusProvider);
@@ -742,14 +747,19 @@ class DashboardScreen extends ConsumerWidget {
                     const SizedBox(height: 6),
                     FittedBox(
                       fit: BoxFit.scaleDown,
-                      child: Text(
-                        currency.format(value),
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: isMain ? 24 : (isCompact ? 18 : 20),
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.5,
-                        ),
+                      child: Consumer(
+                        builder: (context, ref, _) {
+                          final isPrivacy = ref.watch(privacyModeProvider);
+                          return Text(
+                            isPrivacy ? 'Rp ••••••' : currency.format(value),
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: isMain ? 24 : (isCompact ? 18 : 20),
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -0.5,
+                            ),
+                          );
+                        },
                       ),
                     ),
                     if (comparisonText != null) ...[
@@ -806,218 +816,7 @@ class DashboardScreen extends ConsumerWidget {
     );
   }
 
-  Widget _buildVehicleTelemetry(double weeklyKm, double weeklyLiter,
-      double weeklyLiterMasuk, WidgetRef ref) {
-    double efisiensi = weeklyLiter > 0 ? (weeklyKm / weeklyLiter) : 0.0;
-    double surplusDefisit = weeklyLiterMasuk - weeklyLiter;
-
-    // Menentukan kategori kesehatan efisiensi BBM
-    String efficiencyStatus = 'Tidak Terdeteksi';
-    Color efficiencyColor = Colors.blueGrey.shade400;
-    if (efisiensi > 0) {
-      if (efisiensi >= 40) {
-        efficiencyStatus = 'Sangat Irit';
-        efficiencyColor = const Color(0xFF22C55E); // Green
-      } else if (efisiensi >= 30) {
-        efficiencyStatus = 'Normal';
-        efficiencyColor = const Color(0xFFF59E0B); // Amber
-      } else {
-        efficiencyStatus = 'Boros / Perlu Servis';
-        efficiencyColor = const Color(0xFFEF4444); // Red
-      }
-    }
-
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFF0F172A), // Slate 900 - Dark Glass Effect
-        borderRadius: BorderRadius.circular(24),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF0F172A).withOpacity(0.12),
-            blurRadius: 20,
-            offset: const Offset(0, 10),
-          ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () {
-            ref.read(homeTabProvider.notifier).change(2); // Laporan
-            ref.read(reportTabProvider.notifier).change(0); // Kinerja
-          },
-          splashColor: Colors.white.withOpacity(0.08),
-          child: Padding(
-            padding: const EdgeInsets.all(22),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'TELEMETRI & BBM 7 HARI TERAKHIR',
-                      style: TextStyle(
-                        color: Color(0xFF94A3B8), // Slate 400
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1,
-                      ),
-                    ),
-                    if (efisiensi > 0)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: efficiencyColor.withOpacity(0.15),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                              color: efficiencyColor.withOpacity(0.3)),
-                        ),
-                        child: Text(
-                          efficiencyStatus.toUpperCase(),
-                          style: TextStyle(
-                            color: efficiencyColor,
-                            fontSize: 9,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 0.5,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 20),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    _telemetryItem(
-                      Icons.alt_route_rounded,
-                      weeklyKm.toStringAsFixed(1),
-                      'KM',
-                      'Jarak Tempuh',
-                      const Color(0xFF38BDF8), // Light Blue
-                    ),
-                    Container(width: 1, height: 40, color: Colors.white10),
-                    _telemetryItem(
-                      Icons.local_gas_station_rounded,
-                      weeklyLiter.toStringAsFixed(1),
-                      'Liter',
-                      'BBM Terpakai',
-                      const Color(0xFFFB923C), // Orange
-                    ),
-                    Container(width: 1, height: 40, color: Colors.white10),
-                    _telemetryItem(
-                      Icons.eco_rounded,
-                      efisiensi.toStringAsFixed(1),
-                      'KM/L',
-                      'Efisiensi',
-                      const Color(0xFF4ADE80), // Light Green
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                const Divider(color: Colors.white10, height: 1),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Icon(
-                      surplusDefisit >= 0
-                          ? Icons.battery_charging_full
-                          : Icons.battery_alert,
-                      color: surplusDefisit >= 0
-                          ? const Color(0xFF22C55E)
-                          : const Color(0xFFEF4444),
-                      size: 16,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: RichText(
-                        text: TextSpan(
-                          style: const TextStyle(
-                              fontSize: 11, color: Colors.white70),
-                          children: [
-                            const TextSpan(text: 'Estimasi Tangki Mingguan: '),
-                            TextSpan(
-                              text:
-                                  '${surplusDefisit >= 0 ? '+' : ''}${surplusDefisit.toStringAsFixed(1)} Liter ',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: surplusDefisit >= 0
-                                    ? const Color(0xFF22C55E)
-                                    : const Color(0xFFEF4444),
-                              ),
-                            ),
-                            TextSpan(
-                              text: surplusDefisit >= 0
-                                  ? '(Surplus Bensin)'
-                                  : '(Defisit Bensin)',
-                              style: const TextStyle(color: Colors.white38),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _telemetryItem(
-    IconData icon,
-    String value,
-    String unit,
-    String label,
-    Color iconColor,
-  ) {
-    return Expanded(
-      child: Column(
-        children: [
-          Icon(icon, color: iconColor, size: 22),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Text(
-                value,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: -1,
-                ),
-              ),
-              const SizedBox(width: 2),
-              Text(
-                unit,
-                style: TextStyle(
-                  color: Colors.white.withOpacity(0.5),
-                  fontSize: 10,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 2),
-          Text(
-            label,
-            style: const TextStyle(
-              color: Color(0xFF64748B), // Slate 500
-              fontSize: 10,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  // Telemetri per kendaraan dipindahkan ke _PerVehicleTelemetryCard (Poin Q).
 
   // --- CHART CONTAINER PREMIUM ---
   Widget _buildChartContainer({
@@ -1097,7 +896,11 @@ class DashboardScreen extends ConsumerWidget {
           bottomTitles: AxisTitles(
             sideTitles: SideTitles(
               showTitles: true,
+              interval: 1,
               getTitlesWidget: (value, meta) {
+                if (value != value.roundToDouble()) {
+                  return const SizedBox.shrink();
+                }
                 final idx = value.toInt();
                 if (idx >= 0 && idx < points.length) {
                   return Padding(
@@ -1112,7 +915,7 @@ class DashboardScreen extends ConsumerWidget {
                     ),
                   );
                 }
-                return const Text('');
+                return const SizedBox.shrink();
               },
             ),
           ),
@@ -1297,7 +1100,11 @@ class DashboardScreen extends ConsumerWidget {
           bottomTitles: AxisTitles(
             sideTitles: SideTitles(
               showTitles: true,
+              interval: 1,
               getTitlesWidget: (value, meta) {
+                if (value != value.roundToDouble()) {
+                  return const SizedBox.shrink();
+                }
                 final idx = value.toInt();
                 if (idx >= 0 && idx < points.length) {
                   return Padding(
@@ -1312,7 +1119,7 @@ class DashboardScreen extends ConsumerWidget {
                     ),
                   );
                 }
-                return const Text('');
+                return const SizedBox.shrink();
               },
             ),
           ),
@@ -1344,8 +1151,10 @@ class DashboardScreen extends ConsumerWidget {
   }
 
   static String _formatCompactNumber(double value) {
-    if (value >= 1000000) return '${(value / 1000000).toStringAsFixed(1)}jt';
-    if (value >= 1000) return '${(value / 1000).toStringAsFixed(0)}rb';
+    final sign = value < 0 ? '-' : '';
+    final abs = value.abs();
+    if (abs >= 1000000) return '$sign${(abs / 1000000).toStringAsFixed(1)}jt';
+    if (abs >= 1000) return '$sign${(abs / 1000).toStringAsFixed(0)}rb';
     return value.toStringAsFixed(0);
   }
 
@@ -1813,4 +1622,263 @@ class _WalletBalanceItem {
   final Color color;
 
   _WalletBalanceItem(this.id, this.name, this.balance, this.icon, this.color);
+}
+
+class _PerVehicleTelemetryCard extends ConsumerStatefulWidget {
+  const _PerVehicleTelemetryCard();
+
+  @override
+  ConsumerState<_PerVehicleTelemetryCard> createState() =>
+      _PerVehicleTelemetryCardState();
+}
+
+class _PerVehicleTelemetryCardState
+    extends ConsumerState<_PerVehicleTelemetryCard> {
+  int _selectedIndex = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final telemetryAsync = ref.watch(perVehicleTelemetry7DaysProvider);
+    final isPrivacy = ref.watch(privacyModeProvider);
+    final currency =
+        NumberFormat.currency(locale: 'id_ID', symbol: 'Rp ', decimalDigits: 0);
+
+    return telemetryAsync.when(
+      loading: () => const SizedBox.shrink(),
+      error: (_, __) => const SizedBox.shrink(),
+      data: (list) {
+        if (list.isEmpty) return const SizedBox.shrink();
+        final idx = _selectedIndex.clamp(0, list.length - 1);
+        final v = list[idx];
+
+        final eff = v.efficiencyKmPerLiter;
+        String efficiencyStatus = 'Data BBM < 2x';
+        Color efficiencyColor = Colors.blueGrey.shade400;
+        if (eff != null && eff > 0) {
+          if (eff >= 40) {
+            efficiencyStatus = 'Sangat Irit';
+            efficiencyColor = const Color(0xFF22C55E);
+          } else if (eff >= 30) {
+            efficiencyStatus = 'Normal';
+            efficiencyColor = const Color(0xFFF59E0B);
+          } else {
+            efficiencyStatus = 'Boros / Perlu Servis';
+            efficiencyColor = const Color(0xFFEF4444);
+          }
+        }
+
+        final combinedKm = list.fold<double>(0.0, (s, e) => s + e.distanceKm);
+        final combinedCost =
+            list.fold<int>(0, (s, e) => s + e.fuelCost + e.serviceCost);
+        final surplus = v.tankSurplusLiters;
+
+        return Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFF0F172A),
+            borderRadius: BorderRadius.circular(24),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFF0F172A).withOpacity(0.12),
+                blurRadius: 20,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'TELEMETRI & BBM 7 HARI PER MOTOR',
+                      style: TextStyle(
+                        color: Color(0xFF94A3B8),
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1,
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: efficiencyColor.withOpacity(0.15),
+                        borderRadius: BorderRadius.circular(10),
+                        border:
+                            Border.all(color: efficiencyColor.withOpacity(0.3)),
+                      ),
+                      child: Text(
+                        efficiencyStatus.toUpperCase(),
+                        style: TextStyle(
+                          color: efficiencyColor,
+                          fontSize: 9,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: List.generate(list.length, (i) {
+                    final selected = i == idx;
+                    return ChoiceChip(
+                      label: Text(
+                        list[i].vehicleName,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: selected ? Colors.white : Colors.white70,
+                        ),
+                      ),
+                      selected: selected,
+                      selectedColor: const Color(0xFF2563EB),
+                      backgroundColor: Colors.white10,
+                      side: BorderSide.none,
+                      onSelected: (_) => setState(() => _selectedIndex = i),
+                    );
+                  }),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _metricItem(
+                      Icons.alt_route_rounded,
+                      v.distanceKm.toStringAsFixed(1),
+                      'KM',
+                      'Jarak Tempuh',
+                      const Color(0xFF38BDF8),
+                    ),
+                    Container(width: 1, height: 40, color: Colors.white10),
+                    _metricItem(
+                      Icons.local_gas_station_rounded,
+                      v.fuelLiters.toStringAsFixed(1),
+                      'Liter',
+                      'BBM Terpakai',
+                      const Color(0xFFFB923C),
+                    ),
+                    Container(width: 1, height: 40, color: Colors.white10),
+                    _metricItem(
+                      Icons.eco_rounded,
+                      eff != null ? eff.toStringAsFixed(1) : '-',
+                      eff != null ? 'KM/L' : '',
+                      'Efisiensi',
+                      const Color(0xFF4ADE80),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Biaya BBM: ${isPrivacy ? 'Rp ••••••' : currency.format(v.fuelCost)}',
+                      style:
+                          const TextStyle(color: Colors.white70, fontSize: 11),
+                    ),
+                    Text(
+                      'Biaya/km: ${v.costPerKm != null ? (isPrivacy ? 'Rp •••' : currency.format(v.costPerKm)) : '-'}',
+                      style:
+                          const TextStyle(color: Colors.white70, fontSize: 11),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Divider(color: Colors.white10, height: 1),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Icon(
+                      surplus >= 0
+                          ? Icons.battery_charging_full
+                          : Icons.battery_alert,
+                      color: surplus >= 0
+                          ? const Color(0xFF22C55E)
+                          : const Color(0xFFEF4444),
+                      size: 16,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Tangki Mingguan (${v.vehicleName}): ${surplus >= 0 ? '+' : ''}${surplus.toStringAsFixed(1)} L',
+                        style: const TextStyle(
+                            fontSize: 11, color: Colors.white70),
+                      ),
+                    ),
+                  ],
+                ),
+                if (list.length > 1) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Total gabungan semua motor: ${combinedKm.toStringAsFixed(1)} km • Biaya ${isPrivacy ? 'Rp ••••••' : currency.format(combinedCost)}',
+                    style: const TextStyle(fontSize: 10, color: Colors.white38),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _metricItem(
+    IconData icon,
+    String value,
+    String unit,
+    String label,
+    Color iconColor,
+  ) {
+    return Expanded(
+      child: Column(
+        children: [
+          Icon(icon, color: iconColor, size: 20),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                value,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              if (unit.isNotEmpty) ...[
+                const SizedBox(width: 2),
+                Text(
+                  unit,
+                  style: TextStyle(
+                    color: Colors.white.withOpacity(0.5),
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: const TextStyle(
+              color: Color(0xFF64748B),
+              fontSize: 10,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

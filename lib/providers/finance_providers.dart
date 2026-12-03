@@ -246,3 +246,25 @@ final dashboardLedgerProvider =
   final reportService = ref.watch(financeReportServiceProvider);
   return reportService.getDashboardSnapshot();
 });
+
+// Telemetri 7 hari terakhir per kendaraan (Tahap 1 Poin Q)
+final perVehicleTelemetry7DaysProvider =
+    FutureProvider<List<VehicleTelemetrySummary>>((ref) async {
+  final reportService = ref.watch(financeReportServiceProvider);
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final sevenDaysAgo = today.subtract(const Duration(days: 6));
+  return reportService.getPerVehicleTelemetry(sevenDaysAgo, today);
+});
+
+// Mode Privasi (Tahap 2.5, Tahap 1 Poin R, Tahap 4.8)
+class PrivacyModeNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void toggle() => state = !state;
+  void setEnabled(bool value) => state = value;
+}
+
+final privacyModeProvider =
+    NotifierProvider<PrivacyModeNotifier, bool>(PrivacyModeNotifier.new);

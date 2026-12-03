@@ -108,10 +108,24 @@ class SyncService {
 
   /// Kolom onConflict khusus untuk tabel yang punya constraint UNIQUE bisnis.
   static const Map<String, String> _onConflict = <String, String>{
+    'daily_recap': 'tanggal',
     'daily_extra': 'daily_recap_id',
     'vehicle_logs': 'vehicle_id,tanggal',
     'goal_accounts': 'goal_id,account_id',
   };
+
+  static Future<void>? _activeSync;
+
+  @visibleForTesting
+  static Future<void> singleFlightSync(Future<void> Function() runner) {
+    final existing = _activeSync;
+    if (existing != null) return existing;
+    final future = runner().whenComplete(() {
+      _activeSync = null;
+    });
+    _activeSync = future;
+    return future;
+  }
 
   /// Boolean di Supabase, INTEGER 0/1 di SQLite.
   static const Map<String, List<String>> _boolCols = <String, List<String>>{
@@ -138,7 +152,9 @@ class SyncService {
     return (null, error.toString());
   }
 
-  static Future<void> sync() async {
+  static Future<void> sync() => singleFlightSync(_runSync);
+
+  static Future<void> _runSync() async {
     final client = _client;
     if (client == null) return;
 
@@ -177,6 +193,12 @@ class SyncService {
     // 4. Cermin dompet bersama dari Personal Finance (PF -> SF Daily),
     // dengan proteksi tidak menimpa opening_balance/opening_date akun terkunci.
     await guard('mirror pf_accounts', _mirrorPfAccounts);
+
+    // 5. Bersihkan catatan kegagalan basi untuk baris yang sudah sinkron.
+    await guard('cleanup sync_failures', () async {
+      final db = await LocalDb.instance.database;
+      await cleanupStaleSyncFailures(db);
+    });
 
     if (errors.isEmpty && rowFailures == 0) {
       await _saveLastSuccessTime(DateTime.now());
@@ -336,7 +358,7 @@ class SyncService {
     }
   }
 
-  static Future<bool> _tableExists(Database db, String table) async {
+  static Future<bool> _tableExists(DatabaseExecutor db, String table) async {
     final res = await db.rawQuery(
       "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
       [table],
@@ -444,6 +466,115 @@ class SyncService {
     );
   }
 
+  /// Memperbarui id `daily_recap` lokal agar mengikuti id server untuk tanggal yang sama,
+  /// sekaligus memperbarui referensi di `daily_order`, `daily_extra`, dan `petty_cash_item`.
+  @visibleForTesting
+  static Future<void> reconcileDailyRecapId(
+    Database db, {
+    required String oldId,
+    required String newId,
+  }) async {
+    if (oldId == newId) return;
+    await db.transaction((txn) async {
+      final oldRows = await txn.query(
+        'daily_recap',
+        where: 'id = ?',
+        whereArgs: [oldId],
+        limit: 1,
+      );
+      if (oldRows.isEmpty) return;
+
+      final existingNew = await txn.query(
+        'daily_recap',
+        where: 'id = ?',
+        whereArgs: [newId],
+        limit: 1,
+      );
+
+      for (final child in const ['daily_order', 'petty_cash_item', 'daily_extra']) {
+        if (await _tableExists(txn, child)) {
+          await txn.update(
+            child,
+            {'daily_recap_id': newId},
+            where: 'daily_recap_id = ?',
+            whereArgs: [oldId],
+          );
+        }
+      }
+
+      if (existingNew.isEmpty) {
+        await txn.update(
+          'daily_recap',
+          {'id': newId},
+          where: 'id = ?',
+          whereArgs: [oldId],
+        );
+      } else {
+        await txn.delete('daily_recap', where: 'id = ?', whereArgs: [oldId]);
+      }
+
+      if (await _tableExists(txn, 'sync_failures')) {
+        await txn.delete(
+          'sync_failures',
+          where: 'table_name = ? AND record_id = ?',
+          whereArgs: ['daily_recap', oldId],
+        );
+      }
+    });
+  }
+
+  /// Menghapus entri `sync_failures` basi untuk baris yang sudah `is_synced = 1`
+  /// atau tidak lagi ada di lokal (dan bukan pending deletion).
+  @visibleForTesting
+  static Future<int> cleanupStaleSyncFailures(Database db) async {
+    if (!await _tableExists(db, 'sync_failures')) return 0;
+    final failures = await db.query('sync_failures');
+    if (failures.isEmpty) return 0;
+
+    final hasPending = await _tableExists(db, 'pending_deletions');
+    int removed = 0;
+
+    for (final f in failures) {
+      final table = f['table_name'] as String;
+      final recordId = f['record_id'] as String;
+
+      if (hasPending) {
+        final del = await db.query(
+          'pending_deletions',
+          columns: ['id'],
+          where: 'table_name = ? AND record_id = ?',
+          whereArgs: [table, recordId],
+          limit: 1,
+        );
+        if (del.isNotEmpty) continue;
+      }
+
+      if (!await _tableExists(db, table)) {
+        await _clearSyncFailure(db, table, recordId);
+        removed++;
+        continue;
+      }
+
+      final pk = _pk[table] ?? 'id';
+      final cols = await _localCols(db, table);
+      final local = await db.query(
+        table,
+        columns: cols.contains('is_synced') ? ['is_synced'] : [pk],
+        where: '$pk = ?',
+        whereArgs: [recordId],
+        limit: 1,
+      );
+
+      if (local.isEmpty ||
+          (cols.contains('is_synced') && (local.first['is_synced'] as int?) == 1)) {
+        await _clearSyncFailure(db, table, recordId);
+        removed++;
+      }
+    }
+
+    return removed;
+  }
+
   /// Mendorong baris `is_synced = 0` untuk satu tabel dengan isolasi error per baris.
   /// Mengembalikan jumlah baris yang gagal.
   @visibleForTesting
@@ -473,13 +604,15 @@ class SyncService {
 
       try {
         await upsertFn(table, data, onConflict);
+        final effectivePk = data[pk] ?? r[pk];
         await db.update(
           table,
           {'is_synced': 1},
           where: '$pk = ?',
-          whereArgs: [r[pk]],
+          whereArgs: [effectivePk],
         );
         await _clearSyncFailure(db, table, recordId);
+        await _clearSyncFailure(db, table, effectivePk.toString());
       } catch (e) {
         failedCount++;
         final formatted = formatSyncError(e);
@@ -498,6 +631,24 @@ class SyncService {
     final db = await LocalDb.instance.database;
 
     return pushTableWithAdapter(db, table, (tbl, data, onConflict) async {
+      // Tahap 0.7: untuk daily_recap, jika server sudah punya baris untuk tanggal
+      // tersebut dengan id berbeda, pakai id server agar tidak bentrok FK/23505.
+      if (tbl == 'daily_recap' && data['tanggal'] != null && data['id'] != null) {
+        final serverRow = await client
+            .from('daily_recap')
+            .select('id')
+            .eq('tanggal', data['tanggal'])
+            .maybeSingle();
+        if (serverRow != null) {
+          final serverId = serverRow['id'].toString();
+          final localId = data['id'].toString();
+          if (serverId != localId) {
+            await reconcileDailyRecapId(db, oldId: localId, newId: serverId);
+            data['id'] = serverId;
+          }
+        }
+      }
+
       // user_id tidak ada di SQLite: server mengisinya lewat default auth.uid().
       if (onConflict != null) {
         await client.from(tbl).upsert(data, onConflict: onConflict);
@@ -552,6 +703,28 @@ class SyncService {
         }
         if (cols.contains('is_synced')) {
           data['is_synced'] = 1;
+        }
+
+        // Penanganan khusus UNIQUE(tanggal) pada daily_recap saat pull
+        if (table == 'daily_recap' && data['tanggal'] != null) {
+          final byKey = await db.query(
+            'daily_recap',
+            columns: ['id', 'is_synced'],
+            where: 'tanggal = ?',
+            whereArgs: [data['tanggal']],
+            limit: 1,
+          );
+          if (byKey.isNotEmpty) {
+            final localId = byKey.first['id'] as String;
+            final localSynced = (byKey.first['is_synced'] as int?) ?? 1;
+            if (localId != id) {
+              await reconcileDailyRecapId(db, oldId: localId, newId: id);
+              if (localSynced == 1) {
+                await db.update('daily_recap', data, where: 'id = ?', whereArgs: [id]);
+              }
+              continue;
+            }
+          }
         }
 
         // Penanganan khusus UNIQUE(vehicle_id, tanggal) saat pull agar tidak konflik id lokal
