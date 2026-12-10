@@ -3,8 +3,13 @@ import 'package:uuid/uuid.dart';
 class Account {
   final String id;
   final String name;
-  final String kind; // cash | bank | ewallet
+  final String kind; // cash | bank | ewallet | aset | investasi
   final String? walletKey; // shopeefood | grab_kredit | grab_tunai | grab_ovo | cash | bca_utama | bca_cadangan
+  final String? assetKey; // identitas stabil produk aset/investasi
+  final String? subtype; // emas | reksadana | saham | crypto | obligasi | deposito | lainnya | bebas
+  final String? platform; // Bibit | Ajaib | Pegadaian | bebas
+  final double? quantity; // opsional untuk produk berunit (gram/lembar/koin)
+  final String? unit; // gram | lembar | koin | unit
   final int openingBalance;
   final DateTime? openingDate;
   final DateTime? openingLockedAt;
@@ -20,6 +25,11 @@ class Account {
     required this.name,
     required this.kind,
     this.walletKey,
+    this.assetKey,
+    this.subtype,
+    this.platform,
+    this.quantity,
+    this.unit,
     this.openingBalance = 0,
     this.openingDate,
     this.openingLockedAt,
@@ -32,6 +42,8 @@ class Account {
   });
 
   bool get isOpeningLocked => openingLockedAt != null;
+  bool get isAssetOrInvestment => kind == 'aset' || kind == 'investasi';
+  bool get isInvestment => kind == 'investasi';
 
   String get kindText {
     switch (kind) {
@@ -41,6 +53,10 @@ class Account {
         return 'Bank';
       case 'ewallet':
         return 'E-Wallet';
+      case 'aset':
+        return 'Aset';
+      case 'investasi':
+        return 'Investasi';
       default:
         return kind;
     }
@@ -54,6 +70,11 @@ class Account {
       name: map['name'] as String,
       kind: map['kind'] as String,
       walletKey: map['wallet_key'] as String?,
+      assetKey: map['asset_key'] as String?,
+      subtype: map['subtype'] as String?,
+      platform: map['platform'] as String?,
+      quantity: (map['quantity'] as num?)?.toDouble(),
+      unit: map['unit'] as String?,
       openingBalance: i(map['opening_balance']),
       openingDate: map['opening_date'] != null ? DateTime.parse(map['opening_date'] as String) : null,
       openingLockedAt: map['opening_locked_at'] != null ? DateTime.parse(map['opening_locked_at'] as String) : null,
@@ -73,6 +94,11 @@ class Account {
         'name': name,
         'kind': kind,
         'wallet_key': walletKey,
+        'asset_key': assetKey,
+        'subtype': subtype,
+        'platform': platform,
+        'quantity': quantity,
+        'unit': unit,
         'opening_balance': openingBalance,
         'opening_date': openingDate?.toIso8601String().split('T').first,
         'opening_locked_at': openingLockedAt?.toIso8601String(),
@@ -88,17 +114,28 @@ class Account {
     required String name,
     required String kind,
     String? walletKey,
+    String? assetKey,
+    String? subtype,
+    String? platform,
+    double? quantity,
+    String? unit,
     int openingBalance = 0,
     DateTime? openingDate,
     bool isActive = true,
     int sortOrder = 0,
   }) {
     final now = DateTime.now();
+    final id = const Uuid().v4();
     return Account(
-      id: const Uuid().v4(),
+      id: id,
       name: name,
       kind: kind,
       walletKey: walletKey,
+      assetKey: assetKey ?? ((kind == 'aset' || kind == 'investasi') ? id : null),
+      subtype: subtype,
+      platform: platform,
+      quantity: quantity,
+      unit: unit,
       openingBalance: openingBalance,
       openingDate: openingDate,
       isActive: isActive,
@@ -113,7 +150,14 @@ class Account {
     String? name,
     String? kind,
     String? walletKey,
+    String? assetKey,
+    String? subtype,
+    String? platform,
+    double? quantity,
+    String? unit,
     int? openingBalance,
+    DateTime? openingDate,
+    DateTime? openingLockedAt,
     bool? isActive,
     int? sortOrder,
     DateTime? createdAt,
@@ -126,7 +170,14 @@ class Account {
       name: name ?? this.name,
       kind: kind ?? this.kind,
       walletKey: walletKey ?? this.walletKey,
+      assetKey: assetKey ?? this.assetKey,
+      subtype: subtype ?? this.subtype,
+      platform: platform ?? this.platform,
+      quantity: quantity ?? this.quantity,
+      unit: unit ?? this.unit,
       openingBalance: openingBalance ?? this.openingBalance,
+      openingDate: openingDate ?? this.openingDate,
+      openingLockedAt: openingLockedAt ?? this.openingLockedAt,
       isActive: isActive ?? this.isActive,
       sortOrder: sortOrder ?? this.sortOrder,
       createdAt: createdAt ?? this.createdAt,

@@ -10,6 +10,7 @@ import '../models/cash_audit.dart';
 import '../services/cash_audit_service.dart';
 import '../services/category_service.dart';
 import '../services/goal_service.dart';
+import '../services/investment_service.dart';
 import '../services/finance_report_service.dart';
 import '../services/ledger_service.dart';
 import '../services/sync_service.dart';
@@ -268,3 +269,19 @@ class PrivacyModeNotifier extends Notifier<bool> {
 
 final privacyModeProvider =
     NotifierProvider<PrivacyModeNotifier, bool>(PrivacyModeNotifier.new);
+
+// Aset & Investasi + Net Worth (Tahap 2 & Poin T)
+final investmentServiceProvider = Provider<InvestmentService>((ref) {
+  return InvestmentService(
+    ledgerService: ref.watch(ledgerServiceProvider),
+  );
+});
+
+final investmentPortfolioProvider =
+    FutureProvider<InvestmentPortfolioSummary>((ref) async {
+  return ref.watch(investmentServiceProvider).getPortfolioSummary();
+});
+
+final netWorthSummaryProvider = FutureProvider<NetWorthSummary>((ref) async {
+  return ref.watch(investmentServiceProvider).getNetWorthSummary();
+});

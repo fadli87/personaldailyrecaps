@@ -49,6 +49,8 @@ class CategoryGroups {
       'Selisih kas',
       'Bunga/denda hutang',
       'Pembayaran hutang',
+      'Hasil investasi',
+      'Biaya investasi',
     ],
   };
 
@@ -69,6 +71,10 @@ const String kDebtPaymentCategory = 'Pembayaran hutang';
 
 /// Kategori sistem untuk Audit Kas (penyesuaian selisih kas fisik vs ledger).
 const String kCashDiffCategory = 'Selisih kas';
+
+/// Kategori sistem untuk hasil dan biaya investasi (dikecualikan dari Hasil Kerja).
+const String kInvestmentIncomeCategory = 'Hasil investasi';
+const String kInvestmentExpenseCategory = 'Biaya investasi';
 
 /// Alokasi biaya kendaraan bersama (activity 'kendaraan') ke kanvasing/ojol/pribadi menurut km.
 /// Metode sisa terbesar: jumlah hasil SELALU sama dengan [totalCost].

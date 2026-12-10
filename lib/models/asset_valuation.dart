@@ -28,19 +28,20 @@ class AssetValuation {
   });
 
   factory AssetValuation.fromMap(Map<String, dynamic> map) {
-    int i(dynamic v) => (v as num?)?.toInt() ?? 0;
     return AssetValuation(
       id: map['id'] as String,
       accountId: map['account_id'] as String,
       date: DateTime.parse(map['date'] as String),
-      value: i(map['value']),
+      value: (map['value'] as num?)?.toInt() ?? 0,
       quantity: (map['quantity'] as num?)?.toDouble(),
-      unitPrice: map['unit_price'] != null ? i(map['unit_price']) : null,
+      unitPrice: (map['unit_price'] as num?)?.toInt(),
       note: map['note'] as String?,
       createdAt: DateTime.parse(map['created_at'] as String),
       updatedAt: DateTime.parse(map['updated_at'] as String),
-      deletedAt: map['deleted_at'] != null ? DateTime.parse(map['deleted_at'] as String) : null,
-      isSynced: i(map['is_synced']),
+      deletedAt: map['deleted_at'] != null
+          ? DateTime.parse(map['deleted_at'] as String)
+          : null,
+      isSynced: (map['is_synced'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -60,6 +61,7 @@ class AssetValuation {
 
   factory AssetValuation.create({
     required String accountId,
+    required DateTime date,
     required int value,
     double? quantity,
     int? unitPrice,
@@ -69,7 +71,7 @@ class AssetValuation {
     return AssetValuation(
       id: const Uuid().v4(),
       accountId: accountId,
-      date: now,
+      date: DateTime(date.year, date.month, date.day),
       value: value,
       quantity: quantity,
       unitPrice: unitPrice,

@@ -3,9 +3,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/account.dart';
 import '../../providers/finance_providers.dart';
-import '../../services/debt_service.dart';
+import '../../services/investment_service.dart';
 import '../home_screen.dart' show currency;
 import 'account_form_sheet.dart';
+import 'investment_screen.dart';
 
 class FinanceAccountsTab extends ConsumerWidget {
   const FinanceAccountsTab({super.key});
@@ -46,8 +47,10 @@ class FinanceAccountsTab extends ConsumerWidget {
               for (final b in balances) b.accountId: b.balance
             };
 
+            final liquidAccounts =
+                activeAccounts.where((a) => !a.isAssetOrInvestment).toList();
             var totalBalance = 0;
-            for (final a in activeAccounts) {
+            for (final a in liquidAccounts) {
               totalBalance += balanceMap[a.id] ?? a.openingBalance;
             }
 
@@ -101,11 +104,11 @@ class FinanceAccountsTab extends ConsumerWidget {
 
             // Kelompokkan per jenis (Tunai, Bank, E-Wallet)
             final cashAccounts =
-                activeAccounts.where((a) => a.kind == 'cash').toList();
+                liquidAccounts.where((a) => a.kind == 'cash').toList();
             final bankAccounts =
-                activeAccounts.where((a) => a.kind == 'bank').toList();
+                liquidAccounts.where((a) => a.kind == 'bank').toList();
             final ewalletAccounts =
-                activeAccounts.where((a) => a.kind == 'ewallet').toList();
+                liquidAccounts.where((a) => a.kind == 'ewallet').toList();
 
             return ListView(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
@@ -133,7 +136,7 @@ class FinanceAccountsTab extends ConsumerWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const Text(
-                              'Total Saldo Semua Rekening (Net Worth)',
+                              'Total Likuiditas Dompet',
                               style:
                                   TextStyle(fontSize: 12, color: Colors.black54),
                             ),
@@ -148,28 +151,57 @@ class FinanceAccountsTab extends ConsumerWidget {
                                 color: Color(0xFF0F172A),
                               ),
                             ),
-                            FutureBuilder<DebtSummaryInfo>(
-                              future: DebtService().getDebtSummary(),
-                              builder: (context, snap) {
-                                final debtRem =
-                                    snap.data?.totalRemaining ?? 0;
-                                final afterDebt = totalBalance - debtRem;
+                            ref.watch(netWorthSummaryProvider).when(
+                              loading: () => const SizedBox.shrink(),
+                              error: (_, __) => const SizedBox.shrink(),
+                              data: (NetWorthSummary nw) {
                                 final isPrivacy =
                                     ref.watch(privacyModeProvider);
+                                String fmt(int v) => isPrivacy
+                                    ? 'Rp ••••••'
+                                    : currency.format(v);
                                 return Padding(
-                                  padding: const EdgeInsets.only(top: 4),
-                                  child: Text(
-                                    'Setelah hutang: ${isPrivacy ? 'Rp ••••••' : currency.format(afterDebt)}',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: afterDebt >= 0
-                                          ? Colors.blueGrey.shade700
-                                          : Colors.red.shade700,
-                                    ),
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Net Worth: ${fmt(nw.netWorth)}',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.teal.shade800,
+                                        ),
+                                      ),
+                                      Text(
+                                        'Setelah hutang: ${fmt(nw.afterDebt)}',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: nw.afterDebt >= 0
+                                              ? Colors.blueGrey.shade700
+                                              : Colors.red.shade700,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 );
                               },
+                            ),
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              onPressed: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => const InvestmentScreen(),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.trending_up, size: 16),
+                              label: const Text('Kelola Aset & Investasi',
+                                  style: TextStyle(fontSize: 12)),
                             ),
                           ],
                         ),

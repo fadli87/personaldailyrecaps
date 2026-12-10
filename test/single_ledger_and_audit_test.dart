@@ -13,6 +13,7 @@ import 'package:sf_daily_recap/screens/home_screen.dart';
 import 'package:sf_daily_recap/services/cash_audit_service.dart';
 import 'package:sf_daily_recap/services/category_service.dart';
 import 'package:sf_daily_recap/services/finance_report_service.dart';
+import 'package:sf_daily_recap/services/investment_service.dart';
 import 'package:sf_daily_recap/services/ledger_schema.dart';
 import 'package:sf_daily_recap/services/ledger_service.dart';
 import 'package:sf_daily_recap/services/local_db.dart';
@@ -320,6 +321,15 @@ void main() {
           }),
           accountBalancesProvider.overrideWith((ref) async => const []),
           serviceDueProvider.overrideWith((ref) async => const []),
+          perVehicleTelemetry7DaysProvider
+              .overrideWith((ref) async => const []),
+          investmentPortfolioProvider.overrideWith(
+            (ref) async => const InvestmentPortfolioSummary(
+              items: [],
+              totalModal: 0,
+              totalMarketValue: 0,
+            ),
+          ),
           goalsProvider.overrideWith((ref) async => const []),
           syncStatusProvider.overrideWith(
             (ref) async => const SyncStatusSummary(

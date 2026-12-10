@@ -1,0 +1,438 @@
+import 'package:uuid/uuid.dart';
+import '../logic/ledger_math.dart';
+import '../models/account.dart';
+import '../models/asset_valuation.dart';
+import 'debt_service.dart';
+import 'ledger_service.dart';
+import 'local_db.dart';
+import 'sync_service.dart';
+
+class InvestmentAssetSummary {
+  final Account account;
+  final int modal;
+  final int marketValue;
+  final DateTime? lastValuationDate;
+
+  const InvestmentAssetSummary({
+    required this.account,
+    required this.modal,
+    required this.marketValue,
+    this.lastValuationDate,
+  });
+
+  int get profitLoss => marketValue - modal;
+  double get profitLossPercent =>
+      modal > 0 ? (profitLoss / modal) * 100.0 : 0.0;
+}
+
+class InvestmentPortfolioSummary {
+  final List<InvestmentAssetSummary> items;
+  final int totalModal;
+  final int totalMarketValue;
+
+  const InvestmentPortfolioSummary({
+    required this.items,
+    required this.totalModal,
+    required this.totalMarketValue,
+  });
+
+  int get totalProfitLoss => totalMarketValue - totalModal;
+  double get totalProfitLossPercent =>
+      totalModal > 0 ? (totalProfitLoss / totalModal) * 100.0 : 0.0;
+}
+
+class NetWorthSummary {
+  final int totalLiquidity;
+  final int totalAssetMarketValue;
+  final int totalDebtRemaining;
+
+  const NetWorthSummary({
+    required this.totalLiquidity,
+    required this.totalAssetMarketValue,
+    required this.totalDebtRemaining,
+  });
+
+  int get netWorth => totalLiquidity + totalAssetMarketValue;
+  int get afterDebt => netWorth - totalDebtRemaining;
+}
+
+class InvestmentService {
+  final LedgerService _ledgerService;
+  final DebtService _debtService;
+
+  InvestmentService({
+    LedgerService? ledgerService,
+    DebtService? debtService,
+  })  : _ledgerService = ledgerService ?? LedgerService(),
+        _debtService = debtService ?? DebtService();
+
+  Future<List<Account>> getInvestmentAccounts({bool activeOnly = true}) async {
+    final all = await _ledgerService.getAccounts(activeOnly: activeOnly);
+    return all.where((a) => a.isAssetOrInvestment).toList();
+  }
+
+  Future<List<AssetValuation>> getValuations(String accountId) async {
+    final db = await LocalDb.instance.database;
+    final rows = await db.query(
+      'asset_valuations',
+      where: 'account_id = ? AND deleted_at IS NULL',
+      whereArgs: [accountId],
+      orderBy: 'date DESC, created_at DESC',
+    );
+    return rows.map(AssetValuation.fromMap).toList();
+  }
+
+  Future<AssetValuation?> getLatestValuation(String accountId) async {
+    final db = await LocalDb.instance.database;
+    final rows = await db.query(
+      'asset_valuations',
+      where: 'account_id = ? AND deleted_at IS NULL',
+      whereArgs: [accountId],
+      orderBy: 'date DESC, created_at DESC',
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return AssetValuation.fromMap(rows.first);
+  }
+
+  Future<InvestmentPortfolioSummary> getPortfolioSummary() async {
+    final accounts = await getInvestmentAccounts(activeOnly: true);
+    final balances = await _ledgerService.getAccountBalances();
+    final balMap = <String, int>{
+      for (final b in balances) b.accountId: b.balance,
+    };
+
+    final items = <InvestmentAssetSummary>[];
+    int totalModal = 0;
+    int totalMarket = 0;
+
+    for (final acc in accounts) {
+      final modal = balMap[acc.id] ?? acc.openingBalance;
+      final latestVal = await getLatestValuation(acc.id);
+      final marketValue = latestVal?.value ?? modal;
+      totalModal += modal;
+      totalMarket += marketValue;
+      items.add(InvestmentAssetSummary(
+        account: acc,
+        modal: modal,
+        marketValue: marketValue,
+        lastValuationDate: latestVal?.date,
+      ));
+    }
+
+    return InvestmentPortfolioSummary(
+      items: items,
+      totalModal: totalModal,
+      totalMarketValue: totalMarket,
+    );
+  }
+
+  Future<NetWorthSummary> getNetWorthSummary() async {
+    final balances = await _ledgerService.getAccountBalances();
+    int totalLiquidity = 0;
+    for (final b in balances) {
+      if (b.kind != 'aset' && b.kind != 'investasi') {
+        totalLiquidity += b.balance;
+      }
+    }
+
+    final portfolio = await getPortfolioSummary();
+    final debtSummary = await _debtService.getDebtSummary();
+
+    return NetWorthSummary(
+      totalLiquidity: totalLiquidity,
+      totalAssetMarketValue: portfolio.totalMarketValue,
+      totalDebtRemaining: debtSummary.totalRemaining,
+    );
+  }
+
+  /// Upsert valuasi pasar berdasarkan (account_id, date) agar tidak 409 saat diupdate di tanggal yang sama.
+  Future<void> upsertValuation({
+    required String accountId,
+    required DateTime date,
+    required int value,
+    double? quantity,
+    int? unitPrice,
+    String? note,
+  }) async {
+    final db = await LocalDb.instance.database;
+    final dateStr = DateTime(date.year, date.month, date.day)
+        .toIso8601String()
+        .split('T')
+        .first;
+    final nowStr = DateTime.now().toIso8601String();
+
+    await db.transaction((txn) async {
+      final existing = await txn.query(
+        'asset_valuations',
+        columns: ['id'],
+        where: 'account_id = ? AND date = ?',
+        whereArgs: [accountId, dateStr],
+        limit: 1,
+      );
+
+      if (existing.isEmpty) {
+        await txn.insert('asset_valuations', {
+          'id': const Uuid().v4(),
+          'account_id': accountId,
+          'date': dateStr,
+          'value': value,
+          'quantity': quantity,
+          'unit_price': unitPrice,
+          'note': note,
+          'created_at': nowStr,
+          'updated_at': nowStr,
+          'deleted_at': null,
+          'is_synced': 0,
+        });
+      } else {
+        await txn.update(
+          'asset_valuations',
+          {
+            'value': value,
+            'quantity': quantity,
+            'unit_price': unitPrice,
+            'note': note,
+            'updated_at': nowStr,
+            'deleted_at': null,
+            'is_synced': 0,
+          },
+          where: 'id = ?',
+          whereArgs: [existing.first['id']],
+        );
+      }
+
+      if (quantity != null) {
+        await txn.update(
+          'accounts',
+          {
+            'quantity': quantity,
+            'updated_at': nowStr,
+            'is_synced': 0,
+          },
+          where: 'id = ?',
+          whereArgs: [accountId],
+        );
+      }
+    });
+
+    Future.microtask(() => SyncService.sync());
+  }
+
+  /// Beli / top-up produk investasi: dicatat sebagai Transfer dari dompet ke akun investasi.
+  Future<void> buyInvestment({
+    required String fromWalletId,
+    required String assetId,
+    required int amount,
+    required DateTime tanggal,
+    String? note,
+  }) async {
+    if (amount <= 0) {
+      throw ArgumentError('Nominal beli harus lebih dari 0.');
+    }
+    final db = await LocalDb.instance.database;
+    final nowStr = DateTime.now().toIso8601String();
+    final dateStr = DateTime(tanggal.year, tanggal.month, tanggal.day)
+        .toIso8601String()
+        .split('T')
+        .first;
+
+    await db.insert('transactions', {
+      'id': const Uuid().v4(),
+      'tanggal': dateStr,
+      'kind': 'transfer',
+      'amount': amount,
+      'account_id': fromWalletId,
+      'to_account_id': assetId,
+      'pool': 'utama',
+      'to_pool': 'utama',
+      'activity': 'pribadi',
+      'category': 'Transfer',
+      'status': 'cleared',
+      'note': note ?? 'Top up investasi',
+      'created_at': nowStr,
+      'updated_at': nowStr,
+      'deleted_at': null,
+      'is_synced': 0,
+    });
+
+    Future.microtask(() => SyncService.sync());
+  }
+
+  /// Menghitung rincian penjualan proporsional sebelum disimpan (untuk dialog konfirmasi).
+  ({int modalReduced, int gainOrLoss}) previewSell({
+    required int modalBefore,
+    required int marketValueBefore,
+    required int sellAmount,
+  }) {
+    if (sellAmount <= 0) return (modalReduced: 0, gainOrLoss: 0);
+    int modalReduced;
+    if (marketValueBefore > 0 && modalBefore > 0) {
+      modalReduced = ((modalBefore * sellAmount) / marketValueBefore).round();
+      if (modalReduced > modalBefore) modalReduced = modalBefore;
+      if (modalReduced < 0) modalReduced = 0;
+    } else {
+      modalReduced = sellAmount > modalBefore ? modalBefore : sellAmount;
+    }
+    final gainOrLoss = sellAmount - modalReduced;
+    return (modalReduced: modalReduced, gainOrLoss: gainOrLoss);
+  }
+
+  /// Jual / tarik aset investasi ke dompet.
+  /// - Untung (sellAmount >= modalReduced): Transfer modalReduced ke dompet + Pemasukan 'Hasil investasi' sebesar selisihnya.
+  /// - Rugi (sellAmount < modalReduced): Transfer sellAmount ke dompet + Pengeluaran 'Biaya investasi' di akun aset sebesar rugi terealisasi.
+  Future<({int modalReduced, int gainOrLoss})> sellInvestment({
+    required String assetId,
+    required String toWalletId,
+    required int sellAmount,
+    required DateTime tanggal,
+    String? note,
+  }) async {
+    if (sellAmount <= 0) {
+      throw ArgumentError('Nominal jual harus lebih dari 0.');
+    }
+
+    final portfolio = await getPortfolioSummary();
+    final item = portfolio.items.firstWhere(
+      (e) => e.account.id == assetId,
+      orElse: () => throw StateError('Aset investasi tidak ditemukan.'),
+    );
+
+    final preview = previewSell(
+      modalBefore: item.modal,
+      marketValueBefore: item.marketValue,
+      sellAmount: sellAmount,
+    );
+
+    final db = await LocalDb.instance.database;
+    final nowStr = DateTime.now().toIso8601String();
+    final dateStr = DateTime(tanggal.year, tanggal.month, tanggal.day)
+        .toIso8601String()
+        .split('T')
+        .first;
+    final uuid = const Uuid();
+
+    await db.transaction((txn) async {
+      if (preview.gainOrLoss >= 0) {
+        if (preview.modalReduced > 0) {
+          await txn.insert('transactions', {
+            'id': uuid.v4(),
+            'tanggal': dateStr,
+            'kind': 'transfer',
+            'amount': preview.modalReduced,
+            'account_id': assetId,
+            'to_account_id': toWalletId,
+            'pool': 'utama',
+            'to_pool': 'utama',
+            'activity': 'pribadi',
+            'category': 'Transfer',
+            'status': 'cleared',
+            'note': note ?? 'Penarikan modal investasi',
+            'created_at': nowStr,
+            'updated_at': nowStr,
+            'deleted_at': null,
+            'is_synced': 0,
+          });
+        }
+        if (preview.gainOrLoss > 0) {
+          await txn.insert('transactions', {
+            'id': uuid.v4(),
+            'tanggal': dateStr,
+            'kind': 'income',
+            'amount': preview.gainOrLoss,
+            'account_id': toWalletId,
+            'pool': 'utama',
+            'activity': 'pribadi',
+            'category': kInvestmentIncomeCategory,
+            'status': 'cleared',
+            'note': note ?? 'Keuntungan jual investasi (${item.account.name})',
+            'created_at': nowStr,
+            'updated_at': nowStr,
+            'deleted_at': null,
+            'is_synced': 0,
+          });
+        }
+      } else {
+        await txn.insert('transactions', {
+          'id': uuid.v4(),
+          'tanggal': dateStr,
+          'kind': 'transfer',
+          'amount': sellAmount,
+          'account_id': assetId,
+          'to_account_id': toWalletId,
+          'pool': 'utama',
+          'to_pool': 'utama',
+          'activity': 'pribadi',
+          'category': 'Transfer',
+          'status': 'cleared',
+          'note': note ?? 'Penarikan investasi (rugi)',
+          'created_at': nowStr,
+          'updated_at': nowStr,
+          'deleted_at': null,
+          'is_synced': 0,
+        });
+        final realizedLoss = -preview.gainOrLoss;
+        if (realizedLoss > 0) {
+          await txn.insert('transactions', {
+            'id': uuid.v4(),
+            'tanggal': dateStr,
+            'kind': 'expense',
+            'amount': realizedLoss,
+            'account_id': assetId,
+            'pool': 'utama',
+            'activity': 'pribadi',
+            'category': kInvestmentExpenseCategory,
+            'status': 'cleared',
+            'note': note ?? 'Rugi terealisasi jual investasi (${item.account.name})',
+            'created_at': nowStr,
+            'updated_at': nowStr,
+            'deleted_at': null,
+            'is_synced': 0,
+          });
+        }
+      }
+    });
+
+    Future.microtask(() => SyncService.sync());
+    return preview;
+  }
+
+  /// Catat dividen/bunga ('Hasil investasi') atau biaya/fee/pajak ('Biaya investasi').
+  Future<void> recordFeeOrDividend({
+    required String accountId,
+    required bool isIncome,
+    required int amount,
+    required DateTime tanggal,
+    String? note,
+  }) async {
+    if (amount <= 0) {
+      throw ArgumentError('Nominal harus lebih dari 0.');
+    }
+    final db = await LocalDb.instance.database;
+    final nowStr = DateTime.now().toIso8601String();
+    final dateStr = DateTime(tanggal.year, tanggal.month, tanggal.day)
+        .toIso8601String()
+        .split('T')
+        .first;
+
+    await db.insert('transactions', {
+      'id': const Uuid().v4(),
+      'tanggal': dateStr,
+      'kind': isIncome ? 'income' : 'expense',
+      'amount': amount,
+      'account_id': accountId,
+      'pool': 'utama',
+      'activity': 'pribadi',
+      'category':
+          isIncome ? kInvestmentIncomeCategory : kInvestmentExpenseCategory,
+      'status': 'cleared',
+      'note': note ?? (isIncome ? 'Dividen / bunga investasi' : 'Biaya investasi'),
+      'created_at': nowStr,
+      'updated_at': nowStr,
+      'deleted_at': null,
+      'is_synced': 0,
+    });
+
+    Future.microtask(() => SyncService.sync());
+  }
+}

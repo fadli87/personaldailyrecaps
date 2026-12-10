@@ -8,6 +8,7 @@ import '../services/ledger_service.dart';
 import '../services/finance_report_service.dart';
 import '../models/wallet_keys.dart';
 import 'finance/goal_list_screen.dart';
+import 'finance/investment_screen.dart';
 import '../providers/finance_providers.dart';
 import 'home_screen.dart' show currency;
 
@@ -89,6 +90,8 @@ class DashboardScreen extends ConsumerWidget {
                     _buildFinanceAndServiceQuickCards(context, ref),
                     const SizedBox(height: 24),
                     _buildGoalDashboardCard(context, ref),
+                    const SizedBox(height: 16),
+                    _buildInvestmentDashboardCard(context, ref),
                     const SizedBox(height: 24),
 
                     // --- SECTION 2: VEHICLE TELEMETRY PER KENDARAAN (POIN Q) ---
@@ -1355,9 +1358,11 @@ class DashboardScreen extends ConsumerWidget {
                         balance: 0,
                       ),
                     );
-                    // Total Likuiditas menghitung SEMUA akun aktif termasuk Seabank (Keputusan Pemilik)
-                    final totalLiquidity =
-                        balances.fold<int>(0, (sum, b) => sum + b.balance);
+                    // Total Likuiditas menghitung dompet kas/bank/ewallet saja (tidak menghitung investasi/aset).
+                    final totalLiquidity = balances
+                        .where((b) => b.kind != 'aset' && b.kind != 'investasi')
+                        .fold<int>(0, (sum, b) => sum + b.balance);
+                    final isPrivacy = ref.watch(privacyModeProvider);
                     return Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -1367,7 +1372,10 @@ class DashboardScreen extends ConsumerWidget {
                             Text('Kas Tunai',
                                 style: TextStyle(
                                     fontSize: 11, color: Colors.grey.shade600)),
-                            Text(currency.format(cashAccount.balance),
+                            Text(
+                                isPrivacy
+                                    ? 'Rp ••••••'
+                                    : currency.format(cashAccount.balance),
                                 style: const TextStyle(
                                     fontWeight: FontWeight.bold, fontSize: 13)),
                           ],
@@ -1378,7 +1386,10 @@ class DashboardScreen extends ConsumerWidget {
                             Text('Total Likuiditas',
                                 style: TextStyle(
                                     fontSize: 11, color: Colors.grey.shade600)),
-                            Text(currency.format(totalLiquidity),
+                            Text(
+                                isPrivacy
+                                    ? 'Rp ••••••'
+                                    : currency.format(totalLiquidity),
                                 style: const TextStyle(
                                     fontWeight: FontWeight.bold, fontSize: 13)),
                           ],
@@ -1604,6 +1615,127 @@ class DashboardScreen extends ConsumerWidget {
                       ),
                     ],
                   ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildInvestmentDashboardCard(BuildContext context, WidgetRef ref) {
+    final portfolioAsync = ref.watch(investmentPortfolioProvider);
+    final isPrivacy = ref.watch(privacyModeProvider);
+    String fmt(int v) => isPrivacy ? 'Rp ••••••' : currency.format(v);
+
+    return portfolioAsync.when(
+      loading: () => const SizedBox.shrink(),
+      error: (_, __) => const SizedBox.shrink(),
+      data: (portfolio) {
+        final isProfit = portfolio.totalProfitLoss >= 0;
+        return Card(
+          elevation: 2,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(18),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const InvestmentScreen()),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.trending_up_rounded,
+                              size: 18, color: Colors.teal.shade700),
+                          const SizedBox(width: 8),
+                          const Text(
+                            'Investasi & Aset',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                        ],
+                      ),
+                      const Icon(Icons.chevron_right,
+                          size: 18, color: Colors.grey),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  if (portfolio.items.isEmpty)
+                    Text(
+                      'Belum ada produk investasi — ketuk untuk menambahkan',
+                      style:
+                          TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                    )
+                  else ...[
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Nilai Pasar',
+                                style: TextStyle(
+                                    fontSize: 11, color: Colors.grey.shade600)),
+                            Text(
+                              fmt(portfolio.totalMarketValue),
+                              style: const TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text('Modal: ${fmt(portfolio.totalModal)}',
+                                style: TextStyle(
+                                    fontSize: 11, color: Colors.grey.shade600)),
+                            Text(
+                              isPrivacy
+                                  ? 'Untung/Rugi: •••'
+                                  : '${isProfit ? '+' : ''}${currency.format(portfolio.totalProfitLoss)} (${portfolio.totalProfitLossPercent.toStringAsFixed(1)}%)',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: isProfit
+                                    ? Colors.green.shade700
+                                    : Colors.red.shade700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    const Divider(height: 16),
+                    ...portfolio.items.take(4).map((item) => Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  item.account.name,
+                                  style: const TextStyle(fontSize: 12),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              Text(
+                                fmt(item.marketValue),
+                                style: const TextStyle(
+                                    fontSize: 12, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ),
+                        )),
+                  ],
                 ],
               ),
             ),

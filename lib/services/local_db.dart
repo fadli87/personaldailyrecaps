@@ -40,6 +40,54 @@ class LocalDb {
         'CREATE INDEX IF NOT EXISTS idx_fuel_fillings_tanggal ON fuel_fillings(tanggal)');
   }
 
+  static Future<void> _ensureAccountsKindAllowsInvestasi(Database db) async {
+    final rows = await db.rawQuery(
+      "SELECT sql FROM sqlite_master WHERE type='table' AND name='accounts'",
+    );
+    if (rows.isEmpty) return;
+    final ddl = (rows.first['sql'] as String?) ?? '';
+    if (ddl.contains("'investasi'")) return;
+
+    await db.transaction((txn) async {
+      await txn.execute('''
+        CREATE TABLE accounts_new (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('cash','bank','ewallet','aset','investasi')),
+          wallet_key TEXT,
+          asset_key TEXT,
+          subtype TEXT,
+          platform TEXT,
+          quantity REAL,
+          unit TEXT,
+          opening_balance INTEGER NOT NULL DEFAULT 0,
+          opening_date TEXT,
+          opening_locked_at TEXT,
+          is_active INTEGER NOT NULL DEFAULT 1,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          deleted_at TEXT,
+          is_synced INTEGER NOT NULL DEFAULT 0
+        )
+      ''');
+      await txn.execute('''
+        INSERT INTO accounts_new (
+          id, name, kind, wallet_key, asset_key, subtype, platform, quantity, unit,
+          opening_balance, opening_date, opening_locked_at,
+          is_active, sort_order, created_at, updated_at, deleted_at, is_synced
+        )
+        SELECT
+          id, name, kind, wallet_key, asset_key, subtype, platform, quantity, unit,
+          opening_balance, opening_date, opening_locked_at,
+          is_active, sort_order, created_at, updated_at, deleted_at, is_synced
+        FROM accounts
+      ''');
+      await txn.execute('DROP TABLE accounts');
+      await txn.execute('ALTER TABLE accounts_new RENAME TO accounts');
+    });
+  }
+
   static Future<void> _addColumnIfMissing(
       Database db, String table, String column, String ddl) async {
     final info = await db.rawQuery('PRAGMA table_info($table)');
@@ -158,7 +206,7 @@ class LocalDb {
     final dbPath = join(docsDir.path, 'sf_daily_recap.db');
     return await openDatabase(
       dbPath,
-      version: 16,
+      version: 17,
       onOpen: (db) async {
         await _ensureDefensiveSchema(db);
       },
@@ -514,8 +562,14 @@ class LocalDb {
 
     // 1. Kolom baru di accounts & transactions
     await _addColumnIfMissing(db, 'accounts', 'wallet_key', 'TEXT');
+    await _addColumnIfMissing(db, 'accounts', 'asset_key', 'TEXT');
+    await _addColumnIfMissing(db, 'accounts', 'subtype', 'TEXT');
+    await _addColumnIfMissing(db, 'accounts', 'platform', 'TEXT');
+    await _addColumnIfMissing(db, 'accounts', 'quantity', 'REAL');
+    await _addColumnIfMissing(db, 'accounts', 'unit', 'TEXT');
     await _addColumnIfMissing(db, 'accounts', 'opening_date', 'TEXT');
     await _addColumnIfMissing(db, 'accounts', 'opening_locked_at', 'TEXT');
+    await _ensureAccountsKindAllowsInvestasi(db);
     await _addColumnIfMissing(db, 'transactions', 'source_type', 'TEXT');
     await _addColumnIfMissing(db, 'transactions', 'source_id', 'TEXT');
     await db.execute(
@@ -563,6 +617,9 @@ class LocalDb {
         is_synced INTEGER NOT NULL DEFAULT 0
       )
     ''');
+    await db.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_valuations_account_date ON asset_valuations(account_id, date)',
+    );
 
     await db.execute('''
       CREATE TABLE IF NOT EXISTS goals (

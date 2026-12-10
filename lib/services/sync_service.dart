@@ -112,6 +112,7 @@ class SyncService {
     'daily_extra': 'daily_recap_id',
     'vehicle_logs': 'vehicle_id,tanggal',
     'goal_accounts': 'goal_id,account_id',
+    'asset_valuations': 'account_id,date',
   };
 
   static Future<void>? _activeSync;
@@ -721,6 +722,31 @@ class SyncService {
               await reconcileDailyRecapId(db, oldId: localId, newId: id);
               if (localSynced == 1) {
                 await db.update('daily_recap', data, where: 'id = ?', whereArgs: [id]);
+              }
+              continue;
+            }
+          }
+        }
+
+        // Penanganan khusus UNIQUE(account_id, date) pada asset_valuations saat pull
+        if (table == 'asset_valuations' &&
+            data['account_id'] != null &&
+            data['date'] != null) {
+          final byKey = await db.query(
+            'asset_valuations',
+            columns: ['id', 'is_synced'],
+            where: 'account_id = ? AND date = ?',
+            whereArgs: [data['account_id'], data['date']],
+            limit: 1,
+          );
+          if (byKey.isNotEmpty) {
+            final localId = byKey.first['id'] as String;
+            final localSynced = (byKey.first['is_synced'] as int?) ?? 1;
+            if (localId != id) {
+              if (localSynced == 1) {
+                await db.delete('asset_valuations',
+                    where: 'id = ?', whereArgs: [localId]);
+                await db.insert('asset_valuations', data);
               }
               continue;
             }
