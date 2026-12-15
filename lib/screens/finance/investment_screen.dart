@@ -156,8 +156,9 @@ class InvestmentScreen extends ConsumerWidget {
       if (acc.subtype != null && acc.subtype!.isNotEmpty) acc.subtype!,
       if (acc.platform != null && acc.platform!.isNotEmpty) acc.platform!,
       if (acc.quantity != null && acc.quantity! > 0)
-        '${acc.quantity} ${acc.unit ?? 'unit'}',
+        '${acc.quantity!.toStringAsFixed(acc.quantity! == acc.quantity!.roundToDouble() ? 0 : 4)} ${acc.unit ?? 'unit'}',
     ];
+    final avgBuy = item.avgBuyPrice;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 14),
@@ -174,10 +175,35 @@ class InvestmentScreen extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        acc.name,
-                        style: const TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.bold),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              acc.name,
+                              style: const TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                          if (item.isInProcess) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.amber.shade100,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                'Dalam proses',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.amber.shade900,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                       if (metaParts.isNotEmpty)
                         Text(
@@ -218,6 +244,17 @@ class InvestmentScreen extends ConsumerWidget {
               '${item.lastValuationDate != null ? '  •  Valuasi: ${DateFormat('d MMM yy', 'id_ID').format(item.lastValuationDate!)}' : ''}',
               style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
             ),
+            if (avgBuy != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  'Rata-rata beli: ${isPrivacy ? 'Rp ••••••' : currency.format(avgBuy.round())}/${acc.unit ?? 'unit'}',
+                  style: TextStyle(
+                      fontSize: 11,
+                      color: Colors.teal.shade700,
+                      fontWeight: FontWeight.w500),
+                ),
+              ),
             const Divider(height: 20),
             Wrap(
               spacing: 8,
@@ -398,6 +435,16 @@ class InvestmentScreen extends ConsumerWidget {
                     final unit = unitCtrl.text.trim().isEmpty
                         ? null
                         : unitCtrl.text.trim();
+                    if (qty != null && qty > 0 && unit == null) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                              'Satuan (gram/lembar/koin) wajib diisi jika jumlah diisi.'),
+                          backgroundColor: Colors.red,
+                        ),
+                      );
+                      return;
+                    }
 
                     final acc = Account.create(
                       name: name,
@@ -446,47 +493,65 @@ class InvestmentScreen extends ConsumerWidget {
 
     String selectedWalletId = wallets.first.id;
     final amountCtrl = TextEditingController();
+    final addQtyCtrl = TextEditingController();
     final noteCtrl = TextEditingController();
+    final hasUnit = asset.unit != null && asset.unit!.isNotEmpty;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
           title: Text('Beli / Top Up ${asset.name}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<String>(
-                initialValue: selectedWalletId,
-                decoration: const InputDecoration(
-                  labelText: 'Dari Dompet',
-                  border: OutlineInputBorder(),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: selectedWalletId,
+                  decoration: const InputDecoration(
+                    labelText: 'Dari Dompet',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: wallets
+                      .map((w) =>
+                          DropdownMenuItem(value: w.id, child: Text(w.name)))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setDlgState(() => selectedWalletId = v);
+                  },
                 ),
-                items: wallets
-                    .map((w) => DropdownMenuItem(value: w.id, child: Text(w.name)))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) setDlgState(() => selectedWalletId = v);
-                },
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: amountCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Nominal Setor (Rp)',
-                  border: OutlineInputBorder(),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: amountCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Nominal Keluar Riil (Rp)',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: noteCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Catatan (opsional)',
-                  border: OutlineInputBorder(),
+                if (hasUnit) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: addQtyCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: 'Tambah jumlah (${asset.unit}) (opsional)',
+                      hintText: 'Contoh: 0.0044',
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: noteCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Catatan (mis. voucher/diskon, opsional)',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -497,11 +562,14 @@ class InvestmentScreen extends ConsumerWidget {
               onPressed: () async {
                 final amt = int.tryParse(amountCtrl.text.trim()) ?? 0;
                 if (amt <= 0) return;
+                final addQty = double.tryParse(
+                    addQtyCtrl.text.trim().replaceAll(',', '.'));
                 await ref.read(investmentServiceProvider).buyInvestment(
                       fromWalletId: selectedWalletId,
                       assetId: asset.id,
                       amount: amt,
                       tanggal: DateTime.now(),
+                      addQuantity: addQty,
                       note: noteCtrl.text.trim().isEmpty
                           ? null
                           : noteCtrl.text.trim(),

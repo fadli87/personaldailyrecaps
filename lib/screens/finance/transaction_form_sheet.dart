@@ -281,6 +281,92 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
       return;
     }
 
+    // Poin U: Saran jika memilih Pengeluaran dengan kategori Biaya investasi
+    if (_kind == 'expense' && _selectedCategory == kInvestmentExpenseCategory) {
+      final switchToTransfer = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Top Up Investasi?'),
+          content: const Text(
+            'Ini top up / beli investasi? Gunakan Transfer dari dompet ke aset agar modal tercatat benar, bukan pengeluaran.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Lanjut sebagai Biaya'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Ganti ke Transfer'),
+            ),
+          ],
+        ),
+      );
+      if (switchToTransfer == null) return;
+      if (switchToTransfer) {
+        if (mounted) {
+          setState(() {
+            _kind = 'transfer';
+            _selectedCategory = null;
+          });
+        }
+        return;
+      }
+    }
+
+    // Poin U: Peringatan jika tanggal transaksi sebelum opening_date rekening/aset
+    final ledgerServicePre = ref.read(ledgerServiceProvider);
+    final allAccounts = await ledgerServicePre.getAccounts(activeOnly: false);
+    final checkIds = <String>[
+      _accountId!,
+      if (_kind == 'transfer' && _toAccountId != null) _toAccountId!,
+    ];
+    for (final accId in checkIds) {
+      final idx = allAccounts.indexWhere((a) => a.id == accId);
+      if (idx == -1) continue;
+      final acc = allAccounts[idx];
+      if (isDateBeforeOpeningDate(_tanggal, acc.openingDate)) {
+        if (!mounted) return;
+        final openStr = DateFormat('d MMM yyyy', 'id_ID').format(acc.openingDate!);
+        final txStr = DateFormat('d MMM yyyy', 'id_ID').format(_tanggal);
+        final action = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Tanggal Sebelum Saldo Awal'),
+            content: Text(
+              'Tanggal transaksi ($txStr) lebih awal dari saldo awal ${acc.name} ($openStr). '
+              'Transaksi ini tidak akan masuk ke saldo rekening tersebut.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'cancel'),
+                child: const Text('Batal'),
+              ),
+              if (!acc.isOpeningLocked)
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, 'move_opening'),
+                  child: const Text('Mundurkan Saldo Awal'),
+                ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, 'proceed'),
+                child: const Text('Tetap Simpan'),
+              ),
+            ],
+          ),
+        );
+        if (action == null || action == 'cancel') return;
+        if (action == 'move_opening') {
+          await ledgerServicePre.saveAccount(
+            acc.copyWith(
+              openingDate: DateTime(_tanggal.year, _tanggal.month, _tanggal.day),
+              updatedAt: DateTime.now(),
+              isSynced: 0,
+            ),
+          );
+        }
+      }
+    }
+
     setState(() => _isLoading = true);
 
     try {

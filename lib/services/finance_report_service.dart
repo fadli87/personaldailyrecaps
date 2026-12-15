@@ -13,7 +13,10 @@ class VehicleTelemetrySummary {
   final int serviceCost;
   final double? efficiencyKmPerLiter;
   final int? costPerKm;
-  final double tankSurplusLiters;
+  final double? anchorOdo;
+  final double? endOdo;
+  final double avgLitersPerDay;
+  final bool isInefficient;
 
   const VehicleTelemetrySummary({
     required this.vehicleId,
@@ -24,7 +27,10 @@ class VehicleTelemetrySummary {
     required this.serviceCost,
     this.efficiencyKmPerLiter,
     this.costPerKm,
-    required this.tankSurplusLiters,
+    this.anchorOdo,
+    this.endOdo,
+    this.avgLitersPerDay = 0.0,
+    this.isInefficient = false,
   });
 }
 
@@ -37,11 +43,11 @@ class VehicleDailyReportRow {
   final double? kmDaily;
   final double fuelLiters;
   final int fuelCost;
-  final int? costPerKm;
   final List<String> serviceNames;
   final int serviceCost;
   final String note;
   final List<String> anomalies;
+  final List<String> infos;
   final VehicleLog? rawLog;
 
   const VehicleDailyReportRow({
@@ -53,15 +59,16 @@ class VehicleDailyReportRow {
     this.kmDaily,
     this.fuelLiters = 0,
     this.fuelCost = 0,
-    this.costPerKm,
     this.serviceNames = const [],
     this.serviceCost = 0,
     this.note = '',
     this.anomalies = const [],
+    this.infos = const [],
     this.rawLog,
   });
 
   bool get hasAnomaly => anomalies.isNotEmpty;
+  bool get hasInfo => infos.isNotEmpty;
 }
 
 class VehicleDailyReport {
@@ -86,7 +93,7 @@ class VehicleDailyReport {
   String toCsv() {
     final sb = StringBuffer();
     sb.writeln(
-        'Tanggal,Kendaraan,Odometer Akhir,Odo Isi BBM,Km Hari Itu,Liter BBM,Biaya BBM (Rp),Biaya/Km (Rp),Servis,Biaya Servis (Rp),Catatan,Anomali');
+        'Tanggal,Kendaraan,Odometer Akhir,Odo Isi BBM,Km Hari Itu,Liter BBM,Biaya BBM (Rp),Servis,Biaya Servis (Rp),Catatan,Anomali');
     String esc(String v) {
       if (v.contains(',') || v.contains('"') || v.contains('\n')) {
         return '"${v.replaceAll('"', '""')}"';
@@ -103,7 +110,6 @@ class VehicleDailyReport {
               : '-';
       final kmStr = r.kmDaily != null ? r.kmDaily!.toStringAsFixed(1) : '-';
       final literStr = r.fuelLiters > 0 ? r.fuelLiters.toStringAsFixed(2) : '0';
-      final cpkStr = r.costPerKm != null ? r.costPerKm.toString() : '-';
       final srvStr = r.serviceNames.join('; ');
       final anomStr = r.anomalies.join('; ');
       sb.writeln([
@@ -114,7 +120,6 @@ class VehicleDailyReport {
         kmStr,
         literStr,
         r.fuelCost.toString(),
-        cpkStr,
         esc(srvStr),
         r.serviceCost.toString(),
         esc(r.note),
@@ -604,28 +609,94 @@ class FinanceReportService {
     return totalLiter < 0 ? 0.0 : totalLiter;
   }
 
-  /// Menghitung efisiensi km/L periode hanya jika terdapat minimal 2 pengisian BBM
-  /// dengan odometer berbeda (km antara pengisian pertama dan terakhir ÷ liter setelah yang pertama).
-  double? _computeFuelEfficiencyFromFillings(List<Map<String, dynamic>> fillings) {
-    final valid = fillings
-        .where((f) => ((f['odometer'] as num?)?.toDouble() ?? 0.0) > 0)
-        .toList();
-    if (valid.length < 2) return null;
-
-    final firstOdo = (valid.first['odometer'] as num).toDouble();
-    final lastOdo = (valid.last['odometer'] as num).toDouble();
-    if (lastOdo <= firstOdo) return null;
-
-    double litersAfterFirst = 0.0;
-    for (int i = 1; i < valid.length; i++) {
-      final l = (valid[i]['liter'] as num?)?.toDouble() ?? 0.0;
-      if (l > 0) litersAfterFirst += l;
+  /// Menghitung efisiensi km/L kumulatif (Poin V):
+  /// Menggunakan jendela yang sama untuk km dan liter:
+  /// km = odo_akhir - odo_jangkar; liter = jumlah liter setelah jangkar.
+  /// Hanya dihitung bila terdapat minimal 3 isian setelah jangkar dan minimal 200 km.
+  ({
+    double? efficiency,
+    double windowKm,
+    double windowLiters,
+    int windowFuelCost,
+    double? anchorOdo,
+    double? endOdo,
+  }) _computeCumulativeWindow(
+    List<Map<String, dynamic>> allValidFillings,
+    String startStr,
+    String endStr,
+  ) {
+    if (allValidFillings.isEmpty) {
+      return (
+        efficiency: null,
+        windowKm: 0.0,
+        windowLiters: 0.0,
+        windowFuelCost: 0,
+        anchorOdo: null,
+        endOdo: null,
+      );
     }
-    if (litersAfterFirst <= 0) return null;
-    return (lastOdo - firstOdo) / litersAfterFirst;
+
+    Map<String, dynamic>? anchor;
+    final inWindow = <Map<String, dynamic>>[];
+
+    for (final f in allValidFillings) {
+      final t = f['tanggal'] as String;
+      if (t.compareTo(startStr) < 0) {
+        anchor = f;
+      } else if (t.compareTo(endStr) <= 0) {
+        inWindow.add(f);
+      }
+    }
+
+    if (inWindow.isEmpty) {
+      return (
+        efficiency: null,
+        windowKm: 0.0,
+        windowLiters: 0.0,
+        windowFuelCost: 0,
+        anchorOdo: null,
+        endOdo: null,
+      );
+    }
+
+    late final double startOdo;
+    late final List<Map<String, dynamic>> countedFillings;
+    if (anchor != null) {
+      startOdo = (anchor['odometer'] as num).toDouble();
+      countedFillings = inWindow;
+    } else {
+      startOdo = (inWindow.first['odometer'] as num).toDouble();
+      countedFillings = inWindow.skip(1).toList();
+    }
+
+    final endOdo = (inWindow.last['odometer'] as num).toDouble();
+    final windowKm = endOdo > startOdo ? (endOdo - startOdo) : 0.0;
+
+    double windowLiters = 0.0;
+    int windowFuelCost = 0;
+    for (final f in countedFillings) {
+      final l = (f['liter'] as num?)?.toDouble() ?? 0.0;
+      if (l > 0) windowLiters += l;
+      windowFuelCost +=
+          (f['total_biaya'] as num?)?.round() ?? (f['cost'] as num?)?.toInt() ?? 0;
+    }
+
+    double? efficiency;
+    if (countedFillings.length >= 3 && windowKm >= 200 && windowLiters > 0) {
+      efficiency = windowKm / windowLiters;
+    }
+
+    return (
+      efficiency: efficiency,
+      windowKm: windowKm,
+      windowLiters: windowLiters,
+      windowFuelCost: windowFuelCost,
+      anchorOdo: countedFillings.isNotEmpty ? startOdo : null,
+      endOdo: countedFillings.isNotEmpty ? endOdo : null,
+    );
   }
 
-  /// Poin Q: Telemetri per kendaraan secara terpisah (tidak pernah menggabungkan km/L antar motor).
+  /// Poin Q & V: Telemetri per kendaraan secara terpisah dengan jendela kumulatif yang konsisten.
   Future<List<VehicleTelemetrySummary>> getPerVehicleTelemetry(
     DateTime start,
     DateTime end,
@@ -636,6 +707,7 @@ class FinanceReportService {
 
     final startStr = start.toIso8601String().split('T').first;
     final endStr = end.toIso8601String().split('T').first;
+    final daysCount = end.difference(start).inDays + 1;
     final hasFuelTable = (await db.rawQuery(
       "SELECT name FROM sqlite_master WHERE type='table' AND name='fuel_fillings'",
     ))
@@ -644,7 +716,7 @@ class FinanceReportService {
     final results = <VehicleTelemetrySummary>[];
 
     for (final v in vehicles) {
-      final distanceKm = await _computeSafeKmForPeriod(
+      final logKm = await _computeSafeKmForPeriod(
         start,
         end,
         vehicleId: v.id,
@@ -652,23 +724,56 @@ class FinanceReportService {
 
       double fuelLiters = 0.0;
       int fuelCost = 0;
+      double distanceKm = logKm;
       double? efficiency;
+      double? anchorOdo;
+      double? endOdo;
+      bool isInefficient = false;
 
       if (hasFuelTable) {
-        final fuelRows = await db.query(
+        final allFuelRows = await db.query(
           'fuel_fillings',
-          where: 'vehicle_id = ? AND tanggal >= ? AND tanggal <= ?',
-          whereArgs: [v.id, startStr, endStr],
+          where: 'vehicle_id = ?',
+          whereArgs: [v.id],
           orderBy: 'tanggal ASC, created_at ASC',
         );
-        for (final r in fuelRows) {
-          final l = (r['liter'] as num?)?.toDouble() ?? 0.0;
-          if (l > 0) fuelLiters += l;
-          fuelCost += (r['total_biaya'] as num?)?.round() ??
-              (r['cost'] as num?)?.toInt() ??
-              0;
+        final validFillings = allFuelRows
+            .where((f) => ((f['odometer'] as num?)?.toDouble() ?? 0.0) > 0)
+            .toList();
+
+        final win = _computeCumulativeWindow(validFillings, startStr, endStr);
+        if (win.windowKm > 0) {
+          distanceKm = win.windowKm;
+          fuelLiters = win.windowLiters;
+          fuelCost = win.windowFuelCost;
+          efficiency = win.efficiency;
+          anchorOdo = win.anchorOdo;
+          endOdo = win.endOdo;
+        } else {
+          // Fallback untuk jendela tanpa rentang antar isian (mis. 0 atau 1 isian)
+          for (final r in allFuelRows) {
+            final t = r['tanggal'] as String;
+            if (t.compareTo(startStr) >= 0 && t.compareTo(endStr) <= 0) {
+              final l = (r['liter'] as num?)?.toDouble() ?? 0.0;
+              if (l > 0) fuelLiters += l;
+              fuelCost += (r['total_biaya'] as num?)?.round() ??
+                  (r['cost'] as num?)?.toInt() ??
+                  0;
+            }
+          }
         }
-        efficiency = _computeFuelEfficiencyFromFillings(fuelRows);
+
+        // Baseline efisiensi seluruh riwayat motor yang sama
+        if (efficiency != null && validFillings.length >= 4) {
+          final allStart = validFillings.first['tanggal'] as String;
+          final allEnd = validFillings.last['tanggal'] as String;
+          final baseWin =
+              _computeCumulativeWindow(validFillings, allStart, allEnd);
+          final baseEff = baseWin.efficiency;
+          if (baseEff != null && baseEff > 0 && efficiency < baseEff * 0.80) {
+            isInefficient = true;
+          }
+        }
       }
 
       final srvRows = await db.query(
@@ -682,11 +787,9 @@ class FinanceReportService {
         serviceCost += (s['cost'] as num?)?.toInt() ?? 0;
       }
 
-      final totalCost = fuelCost + serviceCost;
       final costPerKm =
-          distanceKm > 0 && totalCost > 0 ? (totalCost / distanceKm).round() : null;
-      final baselineKml = efficiency ?? 45.0;
-      final estimatedUsed = baselineKml > 0 ? (distanceKm / baselineKml) : 0.0;
+          distanceKm > 0 && fuelCost > 0 ? (fuelCost / distanceKm).round() : null;
+      final avgLitersPerDay = daysCount > 0 ? (fuelLiters / daysCount) : 0.0;
 
       results.add(VehicleTelemetrySummary(
         vehicleId: v.id,
@@ -697,7 +800,10 @@ class FinanceReportService {
         serviceCost: serviceCost,
         efficiencyKmPerLiter: efficiency,
         costPerKm: costPerKm,
-        tankSurplusLiters: fuelLiters - estimatedUsed,
+        anchorOdo: anchorOdo,
+        endOdo: endOdo,
+        avgLitersPerDay: avgLitersPerDay,
+        isInefficient: isInefficient,
       ));
     }
 
@@ -797,16 +903,34 @@ class FinanceReportService {
       }.toList()
         ..sort();
 
-      for (final dateStr in dates) {
+      double? prevFuelOdo;
+      double? prevFuelLiter;
+
+      for (int idx = 0; idx < dates.length; idx++) {
+        final dateStr = dates[idx];
         final logMap = logByDate[dateStr];
         final dayFuels = fuelByDate[dateStr] ?? const [];
         final daySrvs = srvByDate[dateStr] ?? const [];
         final anomalies = <String>[];
+        final infos = <String>[];
 
         double? odoEnd;
         double? kmDaily;
         VehicleLog? rawLog;
         final notes = <String>[];
+
+        final double? lastLogOdoBeforeDay = prevOdo;
+        double? nextLogOdoAfterDay;
+        for (int j = idx + 1; j < dates.length; j++) {
+          final nextLog = logByDate[dates[j]];
+          if (nextLog != null) {
+            final no = (nextLog['odo_end'] as num?)?.toDouble() ?? 0.0;
+            if (no > 0) {
+              nextLogOdoAfterDay = no;
+              break;
+            }
+          }
+        }
 
         if (logMap != null) {
           rawLog = VehicleLog.fromMap(logMap);
@@ -838,20 +962,51 @@ class FinanceReportService {
         int dayFuelCost = 0;
         double? dayFuelOdo;
         for (final f in dayFuels) {
-          dayLiter += (f['liter'] as num?)?.toDouble() ?? 0.0;
+          final fLiter = (f['liter'] as num?)?.toDouble() ?? 0.0;
+          dayLiter += fLiter;
           dayFuelCost += (f['total_biaya'] as num?)?.round() ??
               (f['cost'] as num?)?.toInt() ??
               0;
           final fOdo = (f['odometer'] as num?)?.toDouble() ?? 0.0;
-          if (fOdo > 0) dayFuelOdo = fOdo;
-          if (logMap == null) {
-            anomalies.add('Isi BBM tanpa log km pada hari ini');
-          } else if (odoEnd != null && fOdo > 0 && (fOdo - odoEnd).abs() > 5) {
-            anomalies.add(
-                'Odometer BBM (${fOdo.toStringAsFixed(0)}) selisih > 5 km dari log (${odoEnd.toStringAsFixed(0)})');
+          if (fOdo > 0) {
+            dayFuelOdo = fOdo;
+            // Poin W: Anomali hanya jika odometer isian tidak monoton.
+            if (prevFuelOdo != null && fOdo < prevFuelOdo) {
+              anomalies.add(
+                  'Odometer BBM turun (${fOdo.toStringAsFixed(0)} < isian sebelumnya ${prevFuelOdo.toStringAsFixed(0)})');
+            } else if (prevFuelOdo != null &&
+                fOdo == prevFuelOdo &&
+                prevFuelLiter != null &&
+                (fLiter - prevFuelLiter).abs() > 1.0) {
+              anomalies.add(
+                  'Dua isian pada odometer sama (${fOdo.toStringAsFixed(0)}) dengan selisih liter besar');
+            }
+            if (lastLogOdoBeforeDay != null && fOdo < lastLogOdoBeforeDay) {
+              anomalies.add(
+                  'Odometer BBM (${fOdo.toStringAsFixed(0)}) lebih kecil dari log sebelumnya (${lastLogOdoBeforeDay.toStringAsFixed(0)})');
+            }
+            if (nextLogOdoAfterDay != null && fOdo > nextLogOdoAfterDay) {
+              anomalies.add(
+                  'Odometer BBM (${fOdo.toStringAsFixed(0)}) lebih besar dari log berikutnya (${nextLogOdoAfterDay.toStringAsFixed(0)})');
+            }
+            prevFuelOdo = fOdo;
+            prevFuelLiter = fLiter;
           }
           final fNote = (f['catatan'] as String?) ?? (f['note'] as String?);
           if (fNote != null && fNote.isNotEmpty) notes.add(fNote);
+        }
+
+        if (logMap == null && dayFuels.isNotEmpty) {
+          // Poin W: Isi BBM tanpa log km pada hari ini adalah info netral, bukan anomali.
+          infos.add('Isi BBM tanpa log km pada hari ini');
+          if (dayFuelOdo != null && dayFuelOdo > 0) {
+            if (prevOdo == null) {
+              prevOdo = dayFuelOdo;
+            } else if (dayFuelOdo >= prevOdo) {
+              kmDaily = dayFuelOdo - prevOdo;
+              prevOdo = dayFuelOdo;
+            }
+          }
         }
 
         final srvNames = <String>[];
@@ -862,10 +1017,6 @@ class FinanceReportService {
           srvNames.add(sNote != null && sNote.isNotEmpty ? sNote : 'Servis');
         }
 
-        final costPerKm = (kmDaily != null && kmDaily > 0 && dayFuelCost > 0)
-            ? (dayFuelCost / kmDaily).round()
-            : null;
-
         allRows.add(VehicleDailyReportRow(
           vehicleId: v.id,
           vehicleName: v.name,
@@ -875,11 +1026,11 @@ class FinanceReportService {
           kmDaily: kmDaily,
           fuelLiters: dayLiter,
           fuelCost: dayFuelCost,
-          costPerKm: costPerKm,
           serviceNames: srvNames,
           serviceCost: daySrvCost,
           note: notes.join(' | '),
           anomalies: anomalies.toSet().toList(),
+          infos: infos,
           rawLog: rawLog,
         ));
       }
@@ -898,11 +1049,18 @@ class FinanceReportService {
       totalServiceCost += r.serviceCost;
     }
 
+    double? periodEfficiency;
+    if (vehicleId != null) {
+      final validPeriodFillings = allFuelForPeriod
+          .where((f) => ((f['odometer'] as num?)?.toDouble() ?? 0.0) > 0)
+          .toList();
+      periodEfficiency =
+          _computeCumulativeWindow(validPeriodFillings, startStr, endStr)
+              .efficiency;
+    }
+
     final avgCostPerKm =
         totalKm > 0 && totalFuelCost > 0 ? (totalFuelCost / totalKm).round() : null;
-    final periodEfficiency = vehicleId != null
-        ? _computeFuelEfficiencyFromFillings(allFuelForPeriod)
-        : null;
 
     return VehicleDailyReport(
       rows: allRows,

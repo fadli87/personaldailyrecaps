@@ -12,17 +12,23 @@ class InvestmentAssetSummary {
   final int modal;
   final int marketValue;
   final DateTime? lastValuationDate;
+  final bool isInProcess;
 
   const InvestmentAssetSummary({
     required this.account,
     required this.modal,
     required this.marketValue,
     this.lastValuationDate,
+    this.isInProcess = false,
   });
 
   int get profitLoss => marketValue - modal;
   double get profitLossPercent =>
       modal > 0 ? (profitLoss / modal) * 100.0 : 0.0;
+  double? get avgBuyPrice =>
+      (account.quantity != null && account.quantity! > 0 && modal > 0)
+          ? (modal / account.quantity!)
+          : null;
 }
 
 class InvestmentPortfolioSummary {
@@ -112,11 +118,14 @@ class InvestmentService {
       final marketValue = latestVal?.value ?? modal;
       totalModal += modal;
       totalMarket += marketValue;
+      final isInProcess =
+          latestVal?.note?.toLowerCase().contains('dalam proses') ?? false;
       items.add(InvestmentAssetSummary(
         account: acc,
         modal: modal,
         marketValue: marketValue,
         lastValuationDate: latestVal?.date,
+        isInProcess: isInProcess,
       ));
     }
 
@@ -225,6 +234,7 @@ class InvestmentService {
     required String assetId,
     required int amount,
     required DateTime tanggal,
+    double? addQuantity,
     String? note,
   }) async {
     if (amount <= 0) {
@@ -237,23 +247,64 @@ class InvestmentService {
         .split('T')
         .first;
 
-    await db.insert('transactions', {
-      'id': const Uuid().v4(),
-      'tanggal': dateStr,
-      'kind': 'transfer',
-      'amount': amount,
-      'account_id': fromWalletId,
-      'to_account_id': assetId,
-      'pool': 'utama',
-      'to_pool': 'utama',
-      'activity': 'pribadi',
-      'category': 'Transfer',
-      'status': 'cleared',
-      'note': note ?? 'Top up investasi',
-      'created_at': nowStr,
-      'updated_at': nowStr,
-      'deleted_at': null,
-      'is_synced': 0,
+    if (addQuantity != null && addQuantity > 0) {
+      final assetRows = await db.query(
+        'accounts',
+        columns: ['quantity', 'unit'],
+        where: 'id = ?',
+        whereArgs: [assetId],
+        limit: 1,
+      );
+      if (assetRows.isNotEmpty) {
+        final unit = assetRows.first['unit'] as String?;
+        if (unit == null || unit.trim().isEmpty) {
+          throw ArgumentError('Quantity wajib disertai satuan (unit).');
+        }
+      }
+    }
+
+    await db.transaction((txn) async {
+      await txn.insert('transactions', {
+        'id': const Uuid().v4(),
+        'tanggal': dateStr,
+        'kind': 'transfer',
+        'amount': amount,
+        'account_id': fromWalletId,
+        'to_account_id': assetId,
+        'pool': 'utama',
+        'to_pool': 'utama',
+        'activity': 'pribadi',
+        'category': 'Transfer',
+        'status': 'cleared',
+        'note': note ?? 'Top up investasi',
+        'created_at': nowStr,
+        'updated_at': nowStr,
+        'deleted_at': null,
+        'is_synced': 0,
+      });
+
+      if (addQuantity != null && addQuantity > 0) {
+        final assetRows = await txn.query(
+          'accounts',
+          columns: ['quantity'],
+          where: 'id = ?',
+          whereArgs: [assetId],
+          limit: 1,
+        );
+        final oldQty = assetRows.isNotEmpty
+            ? ((assetRows.first['quantity'] as num?)?.toDouble() ?? 0.0)
+            : 0.0;
+        await txn.update(
+          'accounts',
+          {
+            'quantity': oldQty + addQuantity,
+            'updated_at': nowStr,
+            'is_synced': 0,
+          },
+          where: 'id = ?',
+          whereArgs: [assetId],
+        );
+      }
     });
 
     Future.microtask(() => SyncService.sync());

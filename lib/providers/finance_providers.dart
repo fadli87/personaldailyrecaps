@@ -248,14 +248,22 @@ final dashboardLedgerProvider =
   return reportService.getDashboardSnapshot();
 });
 
-// Telemetri 7 hari terakhir per kendaraan (Tahap 1 Poin Q)
-final perVehicleTelemetry7DaysProvider =
-    FutureProvider<List<VehicleTelemetrySummary>>((ref) async {
+// Telemetri per kendaraan (Tahap 1 Poin Q & Poin V)
+final perVehicleTelemetryProvider =
+    FutureProvider.family<List<VehicleTelemetrySummary>, int>(
+        (ref, windowDays) async {
   final reportService = ref.watch(financeReportServiceProvider);
   final now = DateTime.now();
   final today = DateTime(now.year, now.month, now.day);
-  final sevenDaysAgo = today.subtract(const Duration(days: 6));
-  return reportService.getPerVehicleTelemetry(sevenDaysAgo, today);
+  final start = windowDays <= 0
+      ? DateTime(2020, 1, 1)
+      : today.subtract(Duration(days: windowDays - 1));
+  return reportService.getPerVehicleTelemetry(start, today);
+});
+
+final perVehicleTelemetry7DaysProvider =
+    FutureProvider<List<VehicleTelemetrySummary>>((ref) async {
+  return ref.watch(perVehicleTelemetryProvider(7).future);
 });
 
 // Mode Privasi (Tahap 2.5, Tahap 1 Poin R, Tahap 4.8)

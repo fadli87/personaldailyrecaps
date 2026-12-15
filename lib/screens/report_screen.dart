@@ -1060,10 +1060,9 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
                             const DataColumn(label: Text('Km Hari')),
                             const DataColumn(label: Text('BBM (L)')),
                             const DataColumn(label: Text('Biaya BBM')),
-                            const DataColumn(label: Text('Biaya/km')),
                             const DataColumn(label: Text('Servis')),
                             const DataColumn(label: Text('Catatan')),
-                            const DataColumn(label: Text('Anomali')),
+                            const DataColumn(label: Text('Status')),
                           ],
                           rows: [
                             ...report.rows.map((r) {
@@ -1114,9 +1113,6 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
                                   DataCell(Text(r.fuelCost > 0
                                       ? fmtRp(r.fuelCost)
                                       : '-')),
-                                  DataCell(Text(r.costPerKm != null
-                                      ? fmtRp(r.costPerKm!)
-                                      : '-')),
                                   DataCell(Text(srvText)),
                                   DataCell(
                                       Text(r.note.isEmpty ? '-' : r.note)),
@@ -1130,7 +1126,16 @@ class _ReportScreenState extends ConsumerState<ReportScreen> {
                                               size: 20,
                                             ),
                                           )
-                                        : const Text('-'),
+                                        : (r.hasInfo
+                                            ? Tooltip(
+                                                message: r.infos.join('\n'),
+                                                child: const Icon(
+                                                  Icons.info_outline,
+                                                  color: Colors.blueGrey,
+                                                  size: 19,
+                                                ),
+                                              )
+                                            : const Text('-')),
                                   ),
                                 ],
                               );

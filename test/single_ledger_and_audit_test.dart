@@ -323,6 +323,8 @@ void main() {
           serviceDueProvider.overrideWith((ref) async => const []),
           perVehicleTelemetry7DaysProvider
               .overrideWith((ref) async => const []),
+          perVehicleTelemetryProvider
+              .overrideWith((ref, _) async => const []),
           investmentPortfolioProvider.overrideWith(
             (ref) async => const InvestmentPortfolioSummary(
               items: [],

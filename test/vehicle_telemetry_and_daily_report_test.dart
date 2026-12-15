@@ -94,7 +94,7 @@ void main() {
       kmPribadi: 30,
     ));
 
-    // Aerox: 2 pengisian BBM dengan odometer berbeda -> (1790 - 1700) / 2.0 = 45.0 km/L
+    // Aerox: hanya 2 pengisian & 90 km (< 3 isian & < 200 km) -> "Data belum cukup" (null)
     await db.insert('fuel_fillings', {
       'id': 'f1',
       'daily_recap_id': 'r1',
@@ -116,7 +116,7 @@ void main() {
       'created_at': '2026-12-02T10:00:00Z',
     });
 
-    // Jupiter Z: hanya 1 pengisian BBM -> efisiensi harus null ('-')
+    // Jupiter Z: hanya 1 pengisian BBM -> efisiensi harus null
     await db.insert('fuel_fillings', {
       'id': 'f3',
       'daily_recap_id': 'r3',
@@ -138,9 +138,145 @@ void main() {
     final jupTel = list.firstWhere((e) => e.vehicleId == jupiter.id);
 
     expect(aeroxTel.distanceKm, 90.0);
-    expect(aeroxTel.efficiencyKmPerLiter, closeTo(45.0, 0.01));
+    expect(aeroxTel.efficiencyKmPerLiter, isNull); // < 3 isian & < 200 km
     expect(jupTel.distanceKm, 30.0);
     expect(jupTel.efficiencyKmPerLiter, isNull);
+    expect(jupTel.isInefficient, isFalse);
+  });
+
+  test('Poin V: jendela Aerox 7-13 Des menghasilkan 368 km, 12.15 L, ~30.3 km/L & tidak boros',
+      () async {
+    final aerox = Vehicle.create(name: 'Aerox', odoInitial: 1831);
+    await ledgerService.saveVehicle(aerox);
+
+    // Riwayat awal + jangkar 5 Des (2194 km)
+    await db.insert('fuel_fillings', {
+      'id': 'fv0',
+      'daily_recap_id': 'rv0',
+      'vehicle_id': aerox.id,
+      'tanggal': '2026-11-30',
+      'liter': 3.0,
+      'total_biaya': 30000.0,
+      'odometer': 1831.0,
+      'created_at': '2026-11-30T10:00:00Z',
+    });
+    await db.insert('fuel_fillings', {
+      'id': 'fv1',
+      'daily_recap_id': 'rv1',
+      'vehicle_id': aerox.id,
+      'tanggal': '2026-12-05',
+      'liter': 9.0,
+      'total_biaya': 90000.0,
+      'odometer': 2194.0,
+      'created_at': '2026-12-05T10:00:00Z',
+    });
+    // 3 isian di dalam jendela 7-13 Des (total 12.15 L, akhir 2562 km)
+    await db.insert('fuel_fillings', {
+      'id': 'fv2',
+      'daily_recap_id': 'rv2',
+      'vehicle_id': aerox.id,
+      'tanggal': '2026-12-08',
+      'liter': 4.0,
+      'total_biaya': 40000.0,
+      'odometer': 2310.0,
+      'created_at': '2026-12-08T10:00:00Z',
+    });
+    await db.insert('fuel_fillings', {
+      'id': 'fv3',
+      'daily_recap_id': 'rv3',
+      'vehicle_id': aerox.id,
+      'tanggal': '2026-12-10',
+      'liter': 4.0,
+      'total_biaya': 40000.0,
+      'odometer': 2430.0,
+      'created_at': '2026-12-10T10:00:00Z',
+    });
+    await db.insert('fuel_fillings', {
+      'id': 'fv4',
+      'daily_recap_id': 'rv4',
+      'vehicle_id': aerox.id,
+      'tanggal': '2026-12-13',
+      'liter': 4.15,
+      'total_biaya': 41500.0,
+      'odometer': 2562.0,
+      'created_at': '2026-12-13T10:00:00Z',
+    });
+
+    final list = await reportService.getPerVehicleTelemetry(
+      DateTime(2026, 12, 7),
+      DateTime(2026, 12, 13),
+    );
+    expect(list.length, 1);
+    final aeroxTel = list.first;
+    expect(aeroxTel.distanceKm, closeTo(368.0, 0.01));
+    expect(aeroxTel.fuelLiters, closeTo(12.15, 0.01));
+    expect(aeroxTel.efficiencyKmPerLiter, closeTo(30.288, 0.1));
+    expect(aeroxTel.isInefficient, isFalse);
+  });
+
+  test('Poin W: selisih jam isi BBM vs log yang monoton nol anomali; odo BBM < log sebelumnya memicu anomali',
+      () async {
+    final aerox = Vehicle.create(name: 'Aerox', odoInitial: 2100);
+    await ledgerService.saveVehicle(aerox);
+
+    await ledgerService.saveVehicleLog(VehicleLog.create(
+      vehicleId: aerox.id,
+      tanggal: DateTime(2026, 12, 4),
+      odoEnd: 2158,
+      kmPribadi: 58,
+    ));
+    await ledgerService.saveVehicleLog(VehicleLog.create(
+      vehicleId: aerox.id,
+      tanggal: DateTime(2026, 12, 5),
+      odoEnd: 2170, // log siang 2170, isi BBM sore 2194 -> tetap monoton sebelum log besok 2206!
+      kmPribadi: 12,
+    ));
+    await ledgerService.saveVehicleLog(VehicleLog.create(
+      vehicleId: aerox.id,
+      tanggal: DateTime(2026, 12, 6),
+      odoEnd: 2206,
+      kmPribadi: 36,
+    ));
+
+    await db.insert('fuel_fillings', {
+      'id': 'fw1',
+      'daily_recap_id': 'rw1',
+      'vehicle_id': aerox.id,
+      'tanggal': '2026-12-05',
+      'liter': 2.5,
+      'total_biaya': 25000.0,
+      'odometer': 2194.0,
+      'created_at': '2026-12-05T18:00:00Z',
+    });
+
+    final cleanReport = await reportService.getVehicleDailyReport(
+      DateTime(2026, 12, 4),
+      DateTime(2026, 12, 6),
+      vehicleId: aerox.id,
+    );
+    expect(cleanReport.rows.every((r) => !r.hasAnomaly), isTrue);
+    expect(cleanReport.toCsv(), isNot(contains('Biaya/Km (Rp)')));
+
+    // Tambah isi BBM tidak monoton (odo 2180 < log sebelumnya 2206) -> 1 anomali
+    await db.insert('fuel_fillings', {
+      'id': 'fw2',
+      'daily_recap_id': 'rw2',
+      'vehicle_id': aerox.id,
+      'tanggal': '2026-12-07',
+      'liter': 2.0,
+      'total_biaya': 20000.0,
+      'odometer': 2180.0,
+      'created_at': '2026-12-07T10:00:00Z',
+    });
+
+    final anomalyReport = await reportService.getVehicleDailyReport(
+      DateTime(2026, 12, 4),
+      DateTime(2026, 12, 7),
+      vehicleId: aerox.id,
+    );
+    final dec7 = anomalyReport.rows.firstWhere((r) => r.tanggal == DateTime(2026, 12, 7));
+    expect(dec7.hasAnomaly, isTrue);
+    expect(dec7.hasInfo, isTrue);
   });
 
   test('Poin R: laporan harian kendaraan memisahkan per motor, menandai anomali odometer turun, dan ekspor CSV',

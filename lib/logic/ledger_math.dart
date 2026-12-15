@@ -76,6 +76,14 @@ const String kCashDiffCategory = 'Selisih kas';
 const String kInvestmentIncomeCategory = 'Hasil investasi';
 const String kInvestmentExpenseCategory = 'Biaya investasi';
 
+/// Poin U: Mengembalikan true jika tanggal transaksi lebih awal daripada `openingDate` rekening.
+bool isDateBeforeOpeningDate(DateTime txDate, DateTime? openingDate) {
+  if (openingDate == null) return false;
+  final txDay = DateTime(txDate.year, txDate.month, txDate.day);
+  final openDay = DateTime(openingDate.year, openingDate.month, openingDate.day);
+  return txDay.isBefore(openDay);
+}
+
 /// Alokasi biaya kendaraan bersama (activity 'kendaraan') ke kanvasing/ojol/pribadi menurut km.
 /// Metode sisa terbesar: jumlah hasil SELALU sama dengan [totalCost].
 /// Seri dipecah dengan urutan kanvasing, ojol, pribadi.

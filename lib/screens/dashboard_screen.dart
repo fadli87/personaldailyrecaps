@@ -1767,10 +1767,11 @@ class _PerVehicleTelemetryCard extends ConsumerStatefulWidget {
 class _PerVehicleTelemetryCardState
     extends ConsumerState<_PerVehicleTelemetryCard> {
   int _selectedIndex = 0;
+  int _windowDays = 30; // 7, 30 (utama), 0 (semua)
 
   @override
   Widget build(BuildContext context) {
-    final telemetryAsync = ref.watch(perVehicleTelemetry7DaysProvider);
+    final telemetryAsync = ref.watch(perVehicleTelemetryProvider(_windowDays));
     final isPrivacy = ref.watch(privacyModeProvider);
     final currency =
         NumberFormat.currency(locale: 'id_ID', symbol: 'Rp ', decimalDigits: 0);
@@ -1784,25 +1785,22 @@ class _PerVehicleTelemetryCardState
         final v = list[idx];
 
         final eff = v.efficiencyKmPerLiter;
-        String efficiencyStatus = 'Data BBM < 2x';
+        String efficiencyStatus = 'DATA BELUM CUKUP';
         Color efficiencyColor = Colors.blueGrey.shade400;
-        if (eff != null && eff > 0) {
-          if (eff >= 40) {
-            efficiencyStatus = 'Sangat Irit';
-            efficiencyColor = const Color(0xFF22C55E);
-          } else if (eff >= 30) {
-            efficiencyStatus = 'Normal';
-            efficiencyColor = const Color(0xFFF59E0B);
-          } else {
-            efficiencyStatus = 'Boros / Perlu Servis';
-            efficiencyColor = const Color(0xFFEF4444);
-          }
+        if (v.isInefficient) {
+          efficiencyStatus = 'BOROS / PERLU SERVIS';
+          efficiencyColor = const Color(0xFFEF4444);
+        } else if (eff != null && eff > 0) {
+          efficiencyStatus = 'PERKIRAAN';
+          efficiencyColor = const Color(0xFF22C55E);
         }
 
         final combinedKm = list.fold<double>(0.0, (s, e) => s + e.distanceKm);
         final combinedCost =
             list.fold<int>(0, (s, e) => s + e.fuelCost + e.serviceCost);
-        final surplus = v.tankSurplusLiters;
+        final windowLabel = _windowDays == 0
+            ? 'SEMUA'
+            : '${_windowDays} HARI';
 
         return Container(
           decoration: BoxDecoration(
@@ -1825,9 +1823,9 @@ class _PerVehicleTelemetryCardState
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      'TELEMETRI & BBM 7 HARI PER MOTOR',
-                      style: TextStyle(
+                    Text(
+                      'TELEMETRI & BBM ($windowLabel)',
+                      style: const TextStyle(
                         color: Color(0xFF94A3B8),
                         fontSize: 10,
                         fontWeight: FontWeight.w800,
@@ -1844,7 +1842,7 @@ class _PerVehicleTelemetryCardState
                             Border.all(color: efficiencyColor.withOpacity(0.3)),
                       ),
                       child: Text(
-                        efficiencyStatus.toUpperCase(),
+                        efficiencyStatus,
                         style: TextStyle(
                           color: efficiencyColor,
                           fontSize: 9,
@@ -1855,7 +1853,35 @@ class _PerVehicleTelemetryCardState
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final d in const [7, 30, 0])
+                      ChoiceChip(
+                        label: Text(
+                          d == 0 ? 'Semua' : '$d Hari',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: _windowDays == d
+                                ? Colors.white
+                                : Colors.white70,
+                          ),
+                        ),
+                        selected: _windowDays == d,
+                        color: WidgetStateProperty.resolveWith((states) =>
+                            states.contains(WidgetState.selected)
+                                ? const Color(0xFF0EA5E9)
+                                : const Color(0xFF1E293B)),
+                        side: BorderSide.none,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) => setState(() => _windowDays = d),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
                   runSpacing: 6,
@@ -1871,14 +1897,24 @@ class _PerVehicleTelemetryCardState
                         ),
                       ),
                       selected: selected,
-                      selectedColor: const Color(0xFF2563EB),
-                      backgroundColor: Colors.white10,
+                      color: WidgetStateProperty.resolveWith((states) =>
+                          states.contains(WidgetState.selected)
+                              ? const Color(0xFF2563EB)
+                              : const Color(0xFF1E293B)),
                       side: BorderSide.none,
                       onSelected: (_) => setState(() => _selectedIndex = i),
                     );
                   }),
                 ),
-                const SizedBox(height: 18),
+                if (v.anchorOdo != null && v.endOdo != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Rentang odometer: ${v.anchorOdo!.toStringAsFixed(0)} → ${v.endOdo!.toStringAsFixed(0)} km',
+                    style:
+                        const TextStyle(fontSize: 11, color: Colors.white54),
+                  ),
+                ],
+                const SizedBox(height: 16),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -1886,15 +1922,15 @@ class _PerVehicleTelemetryCardState
                       Icons.alt_route_rounded,
                       v.distanceKm.toStringAsFixed(1),
                       'KM',
-                      'Jarak Tempuh',
+                      'Jarak Jendela',
                       const Color(0xFF38BDF8),
                     ),
                     Container(width: 1, height: 40, color: Colors.white10),
                     _metricItem(
                       Icons.local_gas_station_rounded,
-                      v.fuelLiters.toStringAsFixed(1),
+                      v.fuelLiters.toStringAsFixed(2),
                       'Liter',
-                      'BBM Terpakai',
+                      'BBM Jendela',
                       const Color(0xFFFB923C),
                     ),
                     Container(width: 1, height: 40, color: Colors.white10),
@@ -1902,48 +1938,26 @@ class _PerVehicleTelemetryCardState
                       Icons.eco_rounded,
                       eff != null ? eff.toStringAsFixed(1) : '-',
                       eff != null ? 'KM/L' : '',
-                      'Efisiensi',
+                      eff != null ? 'Perkiraan' : 'Belum cukup',
                       const Color(0xFF4ADE80),
                     ),
                   ],
                 ),
                 const SizedBox(height: 14),
+                const Divider(color: Colors.white10, height: 1),
+                const SizedBox(height: 10),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      'Biaya BBM: ${isPrivacy ? 'Rp ••••••' : currency.format(v.fuelCost)}',
-                      style:
-                          const TextStyle(color: Colors.white70, fontSize: 11),
-                    ),
                     Text(
                       'Biaya/km: ${v.costPerKm != null ? (isPrivacy ? 'Rp •••' : currency.format(v.costPerKm)) : '-'}',
                       style:
                           const TextStyle(color: Colors.white70, fontSize: 11),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                const Divider(color: Colors.white10, height: 1),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Icon(
-                      surplus >= 0
-                          ? Icons.battery_charging_full
-                          : Icons.battery_alert,
-                      color: surplus >= 0
-                          ? const Color(0xFF22C55E)
-                          : const Color(0xFFEF4444),
-                      size: 16,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Tangki Mingguan (${v.vehicleName}): ${surplus >= 0 ? '+' : ''}${surplus.toStringAsFixed(1)} L',
-                        style: const TextStyle(
-                            fontSize: 11, color: Colors.white70),
-                      ),
+                    Text(
+                      'Rata-rata: ${v.avgLitersPerDay.toStringAsFixed(2)} L/hari',
+                      style:
+                          const TextStyle(color: Colors.white70, fontSize: 11),
                     ),
                   ],
                 ),

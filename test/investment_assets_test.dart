@@ -250,4 +250,35 @@ void main() {
     expect(failures, 0);
     expect(receivedOnConflict, 'account_id,date');
   });
+
+  test('Poin U: deteksi tanggal sebelum opening_date, Transfer tanpa kategori, dan tolak quantity tanpa unit',
+      () async {
+    expect(
+      isDateBeforeOpeningDate(DateTime(2026, 12, 9), DateTime(2026, 12, 10)),
+      isTrue,
+    );
+    expect(
+      isDateBeforeOpeningDate(DateTime(2026, 12, 10), DateTime(2026, 12, 10)),
+      isFalse,
+    );
+    expect(CategoryGroups.groupsForKind('transfer'), isEmpty);
+
+    final noUnitAsset = Account.create(
+      name: 'Reksa Dana Tanpa Unit',
+      kind: 'investasi',
+      subtype: 'Reksadana',
+    );
+    await ledgerService.saveAccount(noUnitAsset);
+
+    expect(
+      () => investmentService.buyInvestment(
+        fromWalletId: cashWallet.id,
+        assetId: noUnitAsset.id,
+        amount: 100000,
+        tanggal: DateTime(2026, 12, 10),
+        addQuantity: 10.0,
+      ),
+      throwsArgumentError,
+    );
+  });
 }
