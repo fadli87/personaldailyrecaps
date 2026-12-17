@@ -9,8 +9,10 @@ import 'dashboard_screen.dart';
 import 'report_screen.dart';
 import 'profile_screen.dart';
 import 'pin_lock_screen.dart';
+import 'rencana_screen.dart';
 import 'finance/finance_home_screen.dart';
 import '../providers/finance_providers.dart';
+import '../providers/task_providers.dart';
 
 final currency =
     NumberFormat.currency(locale: 'id_ID', symbol: 'Rp ', decimalDigits: 0);
@@ -31,6 +33,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    Future.microtask(
+      () => ref.read(taskServiceProvider).rescheduleNotifications(),
+    );
   }
 
   @override
@@ -83,7 +88,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       ReportScreen(),
       // Halaman 3: Modul Keuangan & Kendaraan (Satu Jalur Transaksi)
       FinanceHomeScreen(),
-      // Halaman 4: Profil & Keamanan
+      // Halaman 4: Rencana & Tugas Harian (Tahap 6)
+      RencanaScreen(),
+      // Halaman 5: Profil & Keamanan
       ProfileScreen(),
     ];
 
@@ -98,7 +105,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       ? 'Laporan Bulanan & Ekspor'
                       : (currentIndex == 3
                           ? 'Keuangan & Kendaraan'
-                          : 'Profil & Keamanan'))),
+                          : (currentIndex == 4
+                              ? 'Rencana & Tugas'
+                              : 'Profil & Keamanan')))),
         ),
         actions: (currentIndex == 0 || currentIndex == 1 || currentIndex == 3)
             ? [
@@ -124,6 +133,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       ref.invalidate(vehiclesProvider);
                       ref.invalidate(syncStatusProvider);
                       ref.invalidate(goalsProvider);
+                      ref.invalidate(todayTasksProvider);
+                      ref.invalidate(todayTaskSummaryProvider);
+                      await ref
+                          .read(taskServiceProvider)
+                          .rescheduleNotifications();
                       scaffold.showSnackBar(
                         const SnackBar(
                             content: Text('Sinkronisasi data sukses!')),
@@ -150,6 +164,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             ref.invalidate(dashboardLedgerProvider);
             ref.invalidate(accountBalancesProvider);
             ref.invalidate(goalsProvider);
+            ref.invalidate(todayTaskSummaryProvider);
           } else if (index == 1) {
             ref.invalidate(cashWalletSnapshotProvider);
             ref.invalidate(cashAuditsProvider);
@@ -161,6 +176,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             ref.invalidate(serviceDueProvider);
             ref.invalidate(vehiclesProvider);
             ref.invalidate(goalsProvider);
+          } else if (index == 4) {
+            ref.invalidate(todayTasksProvider);
+            ref.invalidate(todayTaskSummaryProvider);
           }
         },
         items: const [
@@ -183,6 +201,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             icon: Icon(Icons.account_balance_wallet_outlined),
             activeIcon: Icon(Icons.account_balance_wallet),
             label: 'Keuangan',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.event_note_outlined),
+            activeIcon: Icon(Icons.event_note),
+            label: 'Rencana',
           ),
           BottomNavigationBarItem(
             icon: Icon(Icons.person_outline),

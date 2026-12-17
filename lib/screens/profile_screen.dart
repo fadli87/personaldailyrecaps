@@ -1534,6 +1534,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             'service_items',
             'vehicles',
             'accounts',
+            'task_subitems',
+            'task_completions',
+            'tasks',
           ];
           for (final t in serverTables) {
             try {
@@ -1558,6 +1561,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           'service_items',
           'vehicles',
           'accounts',
+          'task_subitems',
+          'task_completions',
+          'tasks',
           'pending_deletions',
         ];
         for (final table in tables) {

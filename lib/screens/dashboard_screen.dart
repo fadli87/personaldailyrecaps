@@ -10,6 +10,7 @@ import '../models/wallet_keys.dart';
 import 'finance/goal_list_screen.dart';
 import 'finance/investment_screen.dart';
 import '../providers/finance_providers.dart';
+import '../providers/task_providers.dart';
 import 'home_screen.dart' show currency;
 
 class DashboardScreen extends ConsumerWidget {
@@ -90,6 +91,8 @@ class DashboardScreen extends ConsumerWidget {
                     _buildFinanceAndServiceQuickCards(context, ref),
                     const SizedBox(height: 24),
                     _buildGoalDashboardCard(context, ref),
+                    const SizedBox(height: 16),
+                    _buildTaskSummaryCard(context, ref),
                     const SizedBox(height: 16),
                     _buildInvestmentDashboardCard(context, ref),
                     const SizedBox(height: 24),
@@ -1615,6 +1618,71 @@ class DashboardScreen extends ConsumerWidget {
                       ),
                     ],
                   ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTaskSummaryCard(BuildContext context, WidgetRef ref) {
+    final summaryAsync = ref.watch(todayTaskSummaryProvider);
+    return summaryAsync.when(
+      loading: () => const SizedBox.shrink(),
+      error: (_, __) => const SizedBox.shrink(),
+      data: (s) {
+        return Card(
+          elevation: 2,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(18),
+            onTap: () => ref.read(homeTabProvider.notifier).change(4),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.event_note_rounded,
+                        color: Color(0xFF2563EB), size: 22),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Rencana Hari Ini',
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 14),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          s.total == 0
+                              ? 'Belum ada tugas hari ini — ketuk untuk tambah'
+                              : '${s.completed} dari ${s.total} tugas selesai'
+                                  '${s.overdueCount > 0 ? ' (${s.overdueCount} terlambat)' : ''}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: s.overdueCount > 0
+                                ? Colors.red.shade700
+                                : Colors.grey.shade700,
+                            fontWeight: s.overdueCount > 0
+                                ? FontWeight.w600
+                                : FontWeight.normal,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right, color: Colors.grey),
                 ],
               ),
             ),

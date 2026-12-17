@@ -206,7 +206,7 @@ class LocalDb {
     final dbPath = join(docsDir.path, 'sf_daily_recap.db');
     return await openDatabase(
       dbPath,
-      version: 17,
+      version: 18,
       onOpen: (db) async {
         await _ensureDefensiveSchema(db);
       },
@@ -620,6 +620,61 @@ class LocalDb {
     await db.execute(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_valuations_account_date ON asset_valuations(account_id, date)',
     );
+
+    // 4. Tahap 6: Daily Task & Planner (tasks, task_completions, task_subitems)
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        notes TEXT,
+        category TEXT NOT NULL DEFAULT 'Pribadi',
+        priority INTEGER NOT NULL DEFAULT 1,
+        due_date TEXT NOT NULL,
+        due_time TEXT,
+        repeat_rule TEXT,
+        remind_before_min INTEGER,
+        status TEXT NOT NULL DEFAULT 'open',
+        completed_at TEXT,
+        linked_type TEXT,
+        linked_id TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT,
+        is_synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_tasks_due_date ON tasks(due_date)',
+    );
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS task_completions (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        tanggal TEXT NOT NULL,
+        completed_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT,
+        is_synced INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(task_id, tanggal)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS task_subitems (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT,
+        is_synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
 
     await db.execute('''
       CREATE TABLE IF NOT EXISTS goals (

@@ -9,6 +9,7 @@ import 'package:sf_daily_recap/models/cash_audit.dart';
 import 'package:sf_daily_recap/models/ledger_transaction.dart';
 import 'package:sf_daily_recap/models/wallet_keys.dart';
 import 'package:sf_daily_recap/providers/finance_providers.dart';
+import 'package:sf_daily_recap/providers/task_providers.dart';
 import 'package:sf_daily_recap/screens/home_screen.dart';
 import 'package:sf_daily_recap/services/cash_audit_service.dart';
 import 'package:sf_daily_recap/services/category_service.dart';
@@ -325,6 +326,9 @@ void main() {
               .overrideWith((ref) async => const []),
           perVehicleTelemetryProvider
               .overrideWith((ref, _) async => const []),
+          todayTaskSummaryProvider.overrideWith(
+            (ref) async => (completed: 0, total: 0, overdueCount: 0),
+          ),
           investmentPortfolioProvider.overrideWith(
             (ref) async => const InvestmentPortfolioSummary(
               items: [],

@@ -99,6 +99,9 @@ class SyncService {
     'goal_accounts',
     'debts',
     'debt_entries',
+    'tasks',
+    'task_completions',
+    'task_subitems',
   ];
 
   /// Kunci utama selain 'id'.
@@ -113,6 +116,7 @@ class SyncService {
     'vehicle_logs': 'vehicle_id,tanggal',
     'goal_accounts': 'goal_id,account_id',
     'asset_valuations': 'account_id,date',
+    'task_completions': 'task_id,tanggal',
   };
 
   static Future<void>? _activeSync;
@@ -134,6 +138,7 @@ class SyncService {
     'accounts': <String>['is_active'],
     'vehicles': <String>['is_active'],
     'goals': <String>['show_on_home'],
+    'task_subitems': <String>['done'],
   };
 
   static final Map<String, Set<String>> _colCache = <String, Set<String>>{};
@@ -722,6 +727,31 @@ class SyncService {
               await reconcileDailyRecapId(db, oldId: localId, newId: id);
               if (localSynced == 1) {
                 await db.update('daily_recap', data, where: 'id = ?', whereArgs: [id]);
+              }
+              continue;
+            }
+          }
+        }
+
+        // Penanganan khusus UNIQUE(task_id, tanggal) pada task_completions saat pull
+        if (table == 'task_completions' &&
+            data['task_id'] != null &&
+            data['tanggal'] != null) {
+          final byKey = await db.query(
+            'task_completions',
+            columns: ['id', 'is_synced'],
+            where: 'task_id = ? AND tanggal = ?',
+            whereArgs: [data['task_id'], data['tanggal']],
+            limit: 1,
+          );
+          if (byKey.isNotEmpty) {
+            final localId = byKey.first['id'] as String;
+            final localSynced = (byKey.first['is_synced'] as int?) ?? 1;
+            if (localId != id) {
+              if (localSynced == 1) {
+                await db.delete('task_completions',
+                    where: 'id = ?', whereArgs: [localId]);
+                await db.insert('task_completions', data);
               }
               continue;
             }
