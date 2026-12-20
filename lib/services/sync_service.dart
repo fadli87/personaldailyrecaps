@@ -631,6 +631,150 @@ class SyncService {
     return failedCount;
   }
 
+  /// Pemulihan FK 23503 untuk tabel anak `daily_recap` (`petty_cash_item`, `daily_order`, `daily_extra`).
+  /// - Cabang 1 (induk ada di lokal): cek tanggal di server, rekonsiliasi ID jika berbeda, upsert induk, lalu ulangi anak.
+  /// - Cabang 2 (induk tidak ada di lokal maupun server): TIDAK menghapus baris lokal secara diam-diam;
+  ///   melempar error dengan pesan jelas agar tercatat di `sync_failures`.
+  @visibleForTesting
+  static Future<void> handleDailyRecapChildFkViolation({
+    required Database db,
+    required String table,
+    required Map<String, dynamic> data,
+    required String? onConflict,
+    required Future<String?> Function(String tanggal) findServerRecapIdByDate,
+    required Future<String?> Function(String recapId) findServerRecapIdById,
+    required UpsertRowFn upsertFn,
+  }) async {
+    final recapId = data['daily_recap_id'].toString();
+    final localRecap = await db.query(
+      'daily_recap',
+      where: 'id = ?',
+      whereArgs: [recapId],
+      limit: 1,
+    );
+
+    if (localRecap.isNotEmpty) {
+      final recapCols = await _localCols(db, 'daily_recap');
+      final recapData = Map<String, dynamic>.from(localRecap.first)
+        ..remove('is_synced');
+      if (recapCols.contains('tanggal') && recapData['tanggal'] != null) {
+        final serverId =
+            await findServerRecapIdByDate(recapData['tanggal'].toString());
+        if (serverId != null && serverId != recapId) {
+          await reconcileDailyRecapId(db, oldId: recapId, newId: serverId);
+          // Catatan: `reconcileDailyRecapId` sudah mengganti `id` baris `daily_recap` lokal
+          // menjadi `serverId`, sehingga `recapData['id']` aman dipakai untuk `db.update` di bawah.
+          recapData['id'] = serverId;
+          data['daily_recap_id'] = serverId;
+        }
+      }
+      await upsertFn('daily_recap', recapData, 'tanggal');
+      await db.update(
+        'daily_recap',
+        {'is_synced': 1},
+        where: 'id = ?',
+        whereArgs: [recapData['id']],
+      );
+      await upsertFn(table, data, onConflict);
+      return;
+    }
+
+    final serverParentId = await findServerRecapIdById(recapId);
+    if (serverParentId == null) {
+      throw StateError(
+        'Induk rekap (daily_recap_id=$recapId) tidak ditemukan di lokal maupun server',
+      );
+    }
+    await upsertFn(table, data, onConflict);
+  }
+
+  /// Menghapus baris yatim di `petty_cash_item`, `daily_order`, `daily_extra` yang `daily_recap_id`-nya
+  /// tidak ada di tabel `daily_recap` lokal maupun di server. Hanya dipanggil secara manual setelah backup JSON & konfirmasi.
+  /// Melempar error jika offline/belum login atau jika pengecekan server gagal, sehingga tidak pernah menghapus saat server tak terjangkau.
+  static Future<int> cleanupOrphanRecapChildren([
+    Database? overrideDb,
+    Future<bool> Function(String recapId)? serverHasParentFn,
+  ]) async {
+    final db = overrideDb ?? await LocalDb.instance.database;
+    final client = _client;
+    if (serverHasParentFn == null && client == null) {
+      throw StateError(
+        'Tidak terhubung ke server (offline atau belum login); pembersihan dibatalkan.',
+      );
+    }
+    final serverHasParent = serverHasParentFn ??
+        (String recapId) async {
+          final row = await client!
+              .from('daily_recap')
+              .select('id')
+              .eq('id', recapId)
+              .maybeSingle();
+          return row != null;
+        };
+
+    final candidates = <({String table, String pkCol, String pkVal, String recapId})>[];
+    for (final tbl
+        in const ['petty_cash_item', 'daily_order', 'daily_extra']) {
+      if (!await _tableExists(db, tbl)) continue;
+      final pkCol = _pk[tbl] ?? 'id';
+      final orphans = await db.rawQuery('''
+        SELECT c.$pkCol AS pk_val, c.daily_recap_id AS recap_id
+        FROM $tbl c
+        LEFT JOIN daily_recap r ON r.id = c.daily_recap_id
+        WHERE r.id IS NULL
+          AND c.daily_recap_id IS NOT NULL
+          AND TRIM(c.daily_recap_id) != ''
+      ''');
+      for (final row in orphans) {
+        candidates.add((
+          table: tbl,
+          pkCol: pkCol,
+          pkVal: row['pk_val'].toString(),
+          recapId: row['recap_id'].toString(),
+        ));
+      }
+    }
+
+    if (candidates.isEmpty) return 0;
+
+    // Cek ulang induknya di server (cache per recapId) sebelum menghapus.
+    // Jika serverHasParent melempar error jaringan, eksekusi berhenti di sini tanpa menghapus apa pun.
+    final serverCache = <String, bool>{};
+    final confirmedOrphans =
+        <({String table, String pkCol, String pkVal})>[];
+    for (final c in candidates) {
+      final existsOnServer = serverCache.containsKey(c.recapId)
+          ? serverCache[c.recapId]!
+          : (serverCache[c.recapId] = await serverHasParent(c.recapId));
+      if (!existsOnServer) {
+        confirmedOrphans.add((table: c.table, pkCol: c.pkCol, pkVal: c.pkVal));
+      }
+    }
+
+    if (confirmedOrphans.isEmpty) return 0;
+
+    int deletedCount = 0;
+    await db.transaction((txn) async {
+      for (final item in confirmedOrphans) {
+        await txn.delete(
+          item.table,
+          where: '${item.pkCol} = ?',
+          whereArgs: [item.pkVal],
+        );
+        if (await _tableExists(txn, 'sync_failures')) {
+          await txn.delete(
+            'sync_failures',
+            where: 'table_name = ? AND record_id = ?',
+            whereArgs: [item.table, item.pkVal],
+          );
+        }
+        deletedCount++;
+      }
+    });
+
+    return deletedCount;
+  }
+
   static Future<int> _pushTable(String table) async {
     final client = _client;
     if (client == null) return 0;
@@ -656,10 +800,50 @@ class SyncService {
       }
 
       // user_id tidak ada di SQLite: server mengisinya lewat default auth.uid().
-      if (onConflict != null) {
-        await client.from(tbl).upsert(data, onConflict: onConflict);
-      } else {
-        await client.from(tbl).upsert(data);
+      try {
+        if (onConflict != null) {
+          await client.from(tbl).upsert(data, onConflict: onConflict);
+        } else {
+          await client.from(tbl).upsert(data);
+        }
+      } on PostgrestException catch (e) {
+        if (e.code == '23503' &&
+            (tbl == 'petty_cash_item' ||
+                tbl == 'daily_order' ||
+                tbl == 'daily_extra') &&
+            data['daily_recap_id'] != null) {
+          await handleDailyRecapChildFkViolation(
+            db: db,
+            table: tbl,
+            data: data,
+            onConflict: onConflict,
+            findServerRecapIdByDate: (tanggal) async {
+              final row = await client
+                  .from('daily_recap')
+                  .select('id')
+                  .eq('tanggal', tanggal)
+                  .maybeSingle();
+              return row?['id']?.toString();
+            },
+            findServerRecapIdById: (recapId) async {
+              final row = await client
+                  .from('daily_recap')
+                  .select('id')
+                  .eq('id', recapId)
+                  .maybeSingle();
+              return row?['id']?.toString();
+            },
+            upsertFn: (t, d, oc) async {
+              if (oc != null) {
+                await client.from(t).upsert(d, onConflict: oc);
+              } else {
+                await client.from(t).upsert(d);
+              }
+            },
+          );
+          return;
+        }
+        rethrow;
       }
     });
   }

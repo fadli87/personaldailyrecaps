@@ -1062,6 +1062,24 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         ),
                       ),
                     ),
+                if (status.failures.any((f) =>
+                    const {'petty_cash_item', 'daily_order', 'daily_extra'}
+                        .contains(f.tableName) &&
+                    (f.errorCode == '23503' ||
+                        f.errorMessage.contains('Induk rekap'))))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: OutlinedButton.icon(
+                      onPressed: _cleanupOrphanRecapChildrenWithBackup,
+                      icon: const Icon(Icons.cleaning_services_outlined,
+                          size: 16),
+                      label: const Text('Bersihkan data yatim (buat backup dulu)'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.red.shade800,
+                        side: BorderSide(color: Colors.red.shade300),
+                      ),
+                    ),
+                  ),
               ],
             ],
           ),
@@ -1070,7 +1088,93 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     );
   }
 
-  Future<void> _exportLocalBackupJson() async {
+  Future<void> _cleanupOrphanRecapChildrenWithBackup() async {
+    String? persistentPath;
+    try {
+      final jsonStr = await BackupService.exportLocalBackupJson();
+      final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
+      final docsDir = await getApplicationDocumentsDirectory();
+      final filePath =
+          p.join(docsDir.path, 'backup_sebelum_bersih_yatim_$timestamp.json');
+      final file = File(filePath);
+      await file.writeAsString(jsonStr);
+      if (await file.exists()) {
+        persistentPath = filePath;
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Backup gagal, pembersihan dibatalkan: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+      return;
+    }
+
+    if (persistentPath == null || !mounted) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Backup gagal, pembersihan dibatalkan.'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Bersihkan Data Yatim?'),
+        content: Text(
+          'Cadangan JSON lokal sudah tersimpan di:\n$persistentPath\n\n'
+          'Baris anak rekap (petty_cash_item / daily_order / daily_extra) yang induk daily_recap-nya tidak ditemukan di lokal maupun server akan dihapus dari perangkat ini. Lanjutkan?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text('Ya, Bersihkan',
+                style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    try {
+      final removed = await SyncService.cleanupOrphanRecapChildren();
+      ref.invalidate(syncStatusProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '$removed baris yatim dibersihkan. Cadangan: $persistentPath',
+            ),
+            backgroundColor: const Color(0xFF2E7D32),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Pembersihan dibatalkan (gagal cek server): $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<bool> _exportLocalBackupJson() async {
     final messenger = ScaffoldMessenger.of(context);
     try {
       final jsonStr = await BackupService.exportLocalBackupJson();
@@ -1079,6 +1183,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       final filePath = p.join(tempDir.path, 'sf_daily_backup_$timestamp.json');
       final file = File(filePath);
       await file.writeAsString(jsonStr);
+      if (!await file.exists()) return false;
 
       await Share.shareXFiles(
         [
@@ -1100,6 +1205,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           ),
         );
       }
+      return true;
     } catch (e) {
       if (mounted) {
         messenger.showSnackBar(
@@ -1109,6 +1215,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           ),
         );
       }
+      return false;
     }
   }
 

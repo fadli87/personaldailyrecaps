@@ -551,4 +551,255 @@ void main() {
     expect(status.failures.length, 1);
     expect(status.failures.first.recordId, 'tx-real-fail');
   });
+
+  test('23503 cabang 1: induk daily_recap ada di lokal tapi belum di server -> push induk & ulangi anak',
+      () async {
+    await db.insert('daily_recap', {
+      'id': 'recap-local-1',
+      'tanggal': '2026-12-02',
+      'is_synced': 1, // sempat tertandai synced padahal belum ada di server
+    });
+    await db.insert('petty_cash_item', {
+      'id': 'pci-c1',
+      'daily_recap_id': 'recap-local-1',
+      'denom': '50000',
+      'qty': 2,
+      'is_synced': 0,
+    });
+
+    final serverRecaps = <String>{};
+    final pushedItems = <String>[];
+
+    final failures = await SyncService.pushTableWithAdapter(
+      db,
+      'petty_cash_item',
+      (tbl, data, onConflict) async {
+        if (tbl == 'daily_recap') {
+          serverRecaps.add(data['id'].toString());
+          return;
+        }
+        if (!serverRecaps.contains(data['daily_recap_id'])) {
+          await SyncService.handleDailyRecapChildFkViolation(
+            db: db,
+            table: tbl,
+            data: data,
+            onConflict: onConflict,
+            findServerRecapIdByDate: (_) async => null,
+            findServerRecapIdById: (id) async =>
+                serverRecaps.contains(id) ? id : null,
+            upsertFn: (t, d, oc) async {
+              if (t == 'daily_recap') {
+                serverRecaps.add(d['id'].toString());
+              } else if (serverRecaps.contains(d['daily_recap_id'])) {
+                pushedItems.add(d['id'].toString());
+              }
+            },
+          );
+        }
+      },
+    );
+
+    expect(failures, 0);
+    expect(serverRecaps, contains('recap-local-1'));
+    expect(pushedItems, contains('pci-c1'));
+    final pciRows = await db.query('petty_cash_item', where: 'id = ?', whereArgs: ['pci-c1']);
+    expect(pciRows.first['is_synced'], 1);
+  });
+
+  test('23503 cabang 2: induk ada di server dengan ID berbeda -> rekonsiliasi ID & ulangi anak',
+      () async {
+    await db.insert('daily_recap', {
+      'id': 'recap-old-id',
+      'tanggal': '2026-12-03',
+      'is_synced': 1,
+    });
+    await db.insert('petty_cash_item', {
+      'id': 'pci-c2',
+      'daily_recap_id': 'recap-old-id',
+      'denom': '100000',
+      'qty': 1,
+      'is_synced': 0,
+    });
+
+    final serverRecaps = <String, String>{'2026-12-03': 'recap-server-id'};
+    String? pushedChildParentId;
+
+    final failures = await SyncService.pushTableWithAdapter(
+      db,
+      'petty_cash_item',
+      (tbl, data, onConflict) async {
+        await SyncService.handleDailyRecapChildFkViolation(
+          db: db,
+          table: tbl,
+          data: data,
+          onConflict: onConflict,
+          findServerRecapIdByDate: (tgl) async => serverRecaps[tgl],
+          findServerRecapIdById: (id) async =>
+              serverRecaps.values.contains(id) ? id : null,
+          upsertFn: (t, d, oc) async {
+            if (t == 'petty_cash_item') {
+              pushedChildParentId = d['daily_recap_id'].toString();
+            }
+          },
+        );
+      },
+    );
+
+    expect(failures, 0);
+    expect(pushedChildParentId, 'recap-server-id');
+
+    final recaps = await db.query('daily_recap');
+    expect(recaps.length, 1);
+    expect(recaps.first['id'], 'recap-server-id');
+    expect(recaps.first['is_synced'], 1);
+
+    final pci = await db.query('petty_cash_item', where: 'id = ?', whereArgs: ['pci-c2']);
+    expect(pci.first['daily_recap_id'], 'recap-server-id');
+    expect(pci.first['is_synced'], 1);
+  });
+
+  test('23503 cabang 3a: induk tidak ada di mana pun -> tetap tersimpan & tercatat gagal',
+      () async {
+    await db.insert('petty_cash_item', {
+      'id': 'pci-orphan',
+      'daily_recap_id': 'missing-recap-id',
+      'denom': '20000',
+      'qty': 3,
+      'is_synced': 0,
+    });
+
+    final failures = await SyncService.pushTableWithAdapter(
+      db,
+      'petty_cash_item',
+      (tbl, data, onConflict) async {
+        await SyncService.handleDailyRecapChildFkViolation(
+          db: db,
+          table: tbl,
+          data: data,
+          onConflict: onConflict,
+          findServerRecapIdByDate: (_) async => null,
+          findServerRecapIdById: (_) async => null,
+          upsertFn: (t, d, oc) async {},
+        );
+      },
+    );
+
+    expect(failures, 1);
+    final pci = await db.query('petty_cash_item', where: 'id = ?', whereArgs: ['pci-orphan']);
+    expect(pci.length, 1);
+    expect(pci.first['is_synced'], 0);
+
+    final status = await SyncService.getSyncStatus(db);
+    expect(status.failures.length, 1);
+    expect(status.failures.first.recordId, 'pci-orphan');
+    expect(status.failures.first.errorMessage, contains('Induk rekap'));
+  });
+
+  test('23503 cabang 3b: cleanupOrphanRecapChildren tidak menghapus bila induk ada di server',
+      () async {
+    await db.insert('petty_cash_item', {
+      'id': 'pci-on-server',
+      'daily_recap_id': 'server-recap-id',
+      'denom': '20000',
+      'qty': 1,
+      'is_synced': 0,
+    });
+
+    final skipped = await SyncService.cleanupOrphanRecapChildren(
+      db,
+      (_) async => true,
+    );
+    expect(skipped, 0);
+    expect((await db.query('petty_cash_item')).length, 1);
+  });
+
+  test('23503 cabang 3c: cleanupOrphanRecapChildren menghapus bila induk tidak ada di lokal maupun server',
+      () async {
+    await db.insert('petty_cash_item', {
+      'id': 'pci-orphan-del',
+      'daily_recap_id': 'missing-recap-id',
+      'denom': '20000',
+      'qty': 3,
+      'is_synced': 0,
+    });
+    await db.insert('sync_failures', {
+      'table_name': 'petty_cash_item',
+      'record_id': 'pci-orphan-del',
+      'error_code': '23503',
+      'error_message': 'Induk rekap tidak ditemukan',
+      'attempts': 1,
+      'updated_at': DateTime.now().toIso8601String(),
+    });
+
+    final removed = await SyncService.cleanupOrphanRecapChildren(
+      db,
+      (_) async => false,
+    );
+    expect(removed, 1);
+    expect(await db.query('petty_cash_item'), isEmpty);
+    expect((await SyncService.getSyncStatus(db)).failures, isEmpty);
+  });
+
+  test('23503 cabang 3d: cleanupOrphanRecapChildren tidak menghapus saat offline / error jaringan',
+      () async {
+    await db.insert('petty_cash_item', {
+      'id': 'pci-offline',
+      'daily_recap_id': 'missing-recap-id',
+      'denom': '10000',
+      'qty': 2,
+      'is_synced': 0,
+    });
+
+    await expectLater(
+      () => SyncService.cleanupOrphanRecapChildren(
+        db,
+        (_) async => throw Exception('Network unreachable'),
+      ),
+      throwsException,
+    );
+    expect((await db.query('petty_cash_item')).length, 1);
+
+    // Saat offline tanpa Supabase client (serverHasParentFn null), juga harus melempar StateError
+    await expectLater(
+      () => SyncService.cleanupOrphanRecapChildren(db),
+      throwsStateError,
+    );
+    expect((await db.query('petty_cash_item')).length, 1);
+  });
+
+  test('23503 cabang 3e: cleanupOrphanRecapChildren tidak menghapus baris dengan daily_recap_id NULL atau kosong',
+      () async {
+    await db.execute('DROP TABLE IF EXISTS daily_order');
+    await db.execute('''
+      CREATE TABLE daily_order (
+        id TEXT PRIMARY KEY,
+        daily_recap_id TEXT,
+        urutan INTEGER NOT NULL DEFAULT 0,
+        income REAL NOT NULL DEFAULT 0,
+        is_synced INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.insert('daily_order', {
+      'id': 'ord-null-recap',
+      'daily_recap_id': null,
+      'urutan': 1,
+      'income': 15000,
+      'is_synced': 0,
+    });
+    await db.insert('petty_cash_item', {
+      'id': 'pci-empty-recap',
+      'daily_recap_id': '',
+      'denom': '5000',
+      'qty': 1,
+      'is_synced': 0,
+    });
+
+    final removed = await SyncService.cleanupOrphanRecapChildren(
+      db,
+      (_) async => false,
+    );
+    expect(removed, 0);
+    expect((await db.query('daily_order')).length, 1);
+    expect((await db.query('petty_cash_item')).length, 1);
+  });
 }
