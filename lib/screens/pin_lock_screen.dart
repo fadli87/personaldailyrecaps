@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../services/security_service.dart';
 import 'home_screen.dart';
 
@@ -54,10 +53,10 @@ class _PinLockScreenState extends State<PinLockScreen> {
   }
 
   Future<void> _loadSavedSecurityQuestion() async {
-    final prefs = await SharedPreferences.getInstance();
+    final question = await SecurityService.getSecurityQuestion();
+    if (!mounted) return;
     setState(() {
-      _savedQuestion = prefs.getString('app_pin_question') ??
-          'Pertanyaan Pemulihan tidak diatur.';
+      _savedQuestion = question;
     });
   }
 
@@ -194,6 +193,7 @@ class _PinLockScreenState extends State<PinLockScreen> {
   Future<void> _verifyRecoveryAnswer() async {
     final inputAnswer = _verifyAnswerCtrl.text.trim();
     final isCorrect = await SecurityService.verifyRecoveryAnswer(inputAnswer);
+    if (!mounted) return;
     if (isCorrect) {
       // Jawaban benar! Alihkan ke setup PIN baru secara dinamis
       setState(() {

@@ -12,6 +12,7 @@ import '../providers/finance_providers.dart';
 import '../providers/recap_providers.dart';
 import '../services/backup_service.dart';
 import '../services/local_db.dart';
+import '../services/security_service.dart';
 import '../services/sync_service.dart';
 import 'pin_lock_screen.dart';
 import 'login_screen.dart';
@@ -83,12 +84,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _togglePinLock(bool value) async {
-    final prefs = await SharedPreferences.getInstance();
-    final currentPin = prefs.getString('app_pin');
+    final hasPin = await SecurityService.hasPin();
 
     if (value) {
       // Mengaktifkan kunci PIN
-      if (currentPin == null || currentPin.isEmpty) {
+      if (!hasPin) {
         // Belum ada PIN, arahkan ke layar pembuatan PIN baru
         if (!mounted) return;
         final newPin = await Navigator.push<String>(
@@ -98,20 +98,23 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           ),
         );
         if (newPin != null && newPin.isNotEmpty) {
-          await prefs.setString('app_pin', newPin);
-          await prefs.setBool('pin_lock_enabled', true);
+          // PinLockScreen sudah menyimpan hash + salt melalui SecurityService.savePin
+          await SecurityService.setPinLockEnabled(true);
+          if (!mounted) return;
           setState(() {
             _isPinEnabled = true;
           });
         } else {
           // Batal membuat PIN
+          if (!mounted) return;
           setState(() {
             _isPinEnabled = false;
           });
         }
       } else {
         // PIN sudah ada, langsung aktifkan
-        await prefs.setBool('pin_lock_enabled', true);
+        await SecurityService.setPinLockEnabled(true);
+        if (!mounted) return;
         setState(() {
           _isPinEnabled = true;
         });
@@ -126,17 +129,17 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         ),
       );
       if (verified == true) {
-        await prefs.setBool('pin_lock_enabled', false);
+        await SecurityService.setPinLockEnabled(false);
+        if (!mounted) return;
         setState(() {
           _isPinEnabled = false;
         });
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Kunci PIN dinonaktifkan')),
-          );
-        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Kunci PIN dinonaktifkan')),
+        );
       } else {
         // Verifikasi gagal atau dibatalkan, biarkan switch tetap aktif
+        if (!mounted) return;
         setState(() {
           _isPinEnabled = true;
         });
@@ -145,8 +148,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _changePin() async {
-    final prefs = await SharedPreferences.getInstance();
-
     // 1. Verifikasi PIN lama
     if (!mounted) return;
     final verified = await Navigator.push<bool>(
@@ -157,7 +158,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     );
 
     if (verified == true) {
-      // 2. Set PIN baru
+      // 2. Set PIN baru (PinLockScreen menyimpan hash + salt lewat SecurityService.savePin)
       if (!mounted) return;
       final newPin = await Navigator.push<String>(
         context,
@@ -165,16 +166,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           builder: (_) => const PinLockScreen(mode: PinMode.setup),
         ),
       );
-      if (newPin != null && newPin.isNotEmpty) {
-        await prefs.setString('app_pin', newPin);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('PIN Keamanan berhasil diperbarui'),
-              backgroundColor: Color(0xFF2E7D32),
-            ),
-          );
-        }
+      if (newPin != null && newPin.isNotEmpty && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('PIN Keamanan berhasil diperbarui'),
+            backgroundColor: Color(0xFF2E7D32),
+          ),
+        );
       }
     }
   }
@@ -685,9 +683,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                           await Supabase.instance.client.auth.signOut();
 
                           // Hapus pin keamanan lokal demi keamanan
-                          final prefs = await SharedPreferences.getInstance();
-                          await prefs.remove('app_pin');
-                          await prefs.setBool('pin_lock_enabled', false);
+                          await SecurityService.clearAllSecurity();
 
                           if (context.mounted) {
                             final messenger = ScaffoldMessenger.of(context);

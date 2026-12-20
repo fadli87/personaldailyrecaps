@@ -1,30 +1,73 @@
 import 'dart:convert';
+import 'dart:math';
+import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Service untuk menangani keamanan PIN & Pertanyaan Pemulihan dengan salt hash
+/// Service untuk menangani keamanan PIN & Pertanyaan Pemulihan dengan salted SHA-256 hash (per-entry random salt).
 class SecurityService {
   static const String keyPinEnabled = 'pin_lock_enabled';
   static const String keyAppPin = 'app_pin';
   static const String keyPinQuestion = 'app_pin_question';
   static const String keyPinAnswer = 'app_pin_answer';
 
-  // Salt tetap sederhana untuk mengamankan penyimpanan lokal
-  static const String _salt = 'sf_daily_pin_salt_2026_';
+  // Legacy salt v1 (hanya untuk kompatibilitas migrasi dari versi lama)
+  static const String _legacySaltV1 = 'sf_daily_pin_salt_2026_';
+  static const String _v2Prefix = 'v2:';
+  static const int _iterations = 10000;
 
-  static String _hash(String input) {
-    final bytes = utf8.encode('$_salt$input');
-    // Simple fast DJB2-like / 64-bit folding hash string if crypto package is omitted
+  static String _generateSaltBase64([int byteLength = 16]) {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(byteLength, (_) => rng.nextInt(256));
+    return base64UrlEncode(bytes);
+  }
+
+  /// Menghasilkan hash v2 dengan random salt + SHA-256 iteratif: `v2:<salt>:<digestHex>`.
+  static String hashWithSalt(String input, {String? salt}) {
+    final effectiveSalt = salt ?? _generateSaltBase64();
+    List<int> digest = utf8.encode('$effectiveSalt:$input');
+    for (int i = 0; i < _iterations; i++) {
+      digest = sha256.convert(digest).bytes;
+    }
+    final hex = digest.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return '$_v2Prefix$effectiveSalt:$hex';
+  }
+
+  static bool _constantTimeEquals(String a, String b) {
+    if (a.length != b.length) return false;
+    int diff = 0;
+    for (int i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+
+  static String _legacyHashV1(String input) {
+    final bytes = utf8.encode('$_legacySaltV1$input');
     int hash = 5381;
-    for (int b in bytes) {
+    for (final int b in bytes) {
       hash = ((hash << 5) + hash) + b;
     }
-    return base64Encode(utf8.encode('$hash:$_salt:${input.length}'));
+    return base64Encode(utf8.encode('$hash:$_legacySaltV1:${input.length}'));
+  }
+
+  static bool _verifyStoredSecret(String stored, String candidate) {
+    if (stored.isEmpty) return false;
+    if (stored.startsWith(_v2Prefix)) {
+      final parts = stored.split(':');
+      if (parts.length != 3) return false;
+      final salt = parts[1];
+      final expected = hashWithSalt(candidate, salt: salt);
+      return _constantTimeEquals(stored, expected);
+    }
+    // Kompatibilitas legacy plaintext atau hash v1
+    return _constantTimeEquals(stored, candidate) ||
+        _constantTimeEquals(stored, _legacyHashV1(candidate));
   }
 
   static Future<bool> isPinLockEnabled() async {
     final prefs = await SharedPreferences.getInstance();
     final enabled = prefs.getBool(keyPinEnabled) ?? false;
-    final hasPinValue = prefs.getString(keyAppPin) != null;
+    final hasPinValue = (prefs.getString(keyAppPin) ?? '').isNotEmpty;
     return enabled && hasPinValue;
   }
 
@@ -37,12 +80,14 @@ class SecurityService {
   static Future<bool> verifyPin(String inputPin) async {
     final prefs = await SharedPreferences.getInstance();
     final savedPin = prefs.getString(keyAppPin) ?? '';
-    if (savedPin.isEmpty) return false;
-    // Dukung kompatibilitas hash baru & legacy plaintext
-    if (savedPin == inputPin || savedPin == _hash(inputPin)) {
-      return true;
+    if (!_verifyStoredSecret(savedPin, inputPin)) {
+      return false;
     }
-    return false;
+    // Auto-upgrade legacy plaintext/v1 ke hash+salt v2 saat verifikasi berhasil
+    if (!savedPin.startsWith(_v2Prefix)) {
+      await prefs.setString(keyAppPin, hashWithSalt(inputPin));
+    }
+    return true;
   }
 
   static Future<void> savePin(
@@ -51,13 +96,16 @@ class SecurityService {
     String? answer,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(keyAppPin, _hash(pin));
+    await prefs.setString(keyAppPin, hashWithSalt(pin));
     await prefs.setBool(keyPinEnabled, true);
     if (question != null && question.isNotEmpty) {
       await prefs.setString(keyPinQuestion, question);
     }
-    if (answer != null && answer.isNotEmpty) {
-      await prefs.setString(keyPinAnswer, _hash(answer.trim().toLowerCase()));
+    if (answer != null && answer.trim().isNotEmpty) {
+      await prefs.setString(
+        keyPinAnswer,
+        hashWithSalt(answer.trim().toLowerCase()),
+      );
     }
   }
 
@@ -75,9 +123,14 @@ class SecurityService {
   static Future<bool> verifyRecoveryAnswer(String inputAnswer) async {
     final prefs = await SharedPreferences.getInstance();
     final savedAnswer = prefs.getString(keyPinAnswer) ?? '';
-    if (savedAnswer.isEmpty) return false;
     final cleanInput = inputAnswer.trim().toLowerCase();
-    return savedAnswer == cleanInput || savedAnswer == _hash(cleanInput);
+    if (!_verifyStoredSecret(savedAnswer, cleanInput)) {
+      return false;
+    }
+    if (!savedAnswer.startsWith(_v2Prefix)) {
+      await prefs.setString(keyPinAnswer, hashWithSalt(cleanInput));
+    }
+    return true;
   }
 
   static Future<void> clearAllSecurity() async {
