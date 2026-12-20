@@ -608,8 +608,20 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                             await SyncService.sync();
                             final successStr =
                                 DateFormat('HH:mm:ss').format(DateTime.now());
+                            final totalDur = SyncService.lastTotalSyncDuration;
+                            final topSlow = SyncService.lastSyncTimings.entries
+                                .toList()
+                              ..sort((a, b) => b.value.compareTo(a.value));
+                            final topText = topSlow
+                                .take(3)
+                                .map((e) =>
+                                    '${e.key}=${e.value.inMilliseconds}ms')
+                                .join(', ');
+                            final durInfo = totalDur != null
+                                ? ' (${totalDur.inMilliseconds}ms; terlama: $topText)'
+                                : '';
                             ref.read(syncLogsProvider.notifier).addLog(
-                                '$successStr: Sinkronisasi data sukses (Supabase synced).');
+                                '$successStr: Sinkronisasi data sukses$durInfo.');
                             ref.invalidate(recapsProvider);
                             ref.invalidate(platformDistributionProvider);
                             ref.invalidate(syncStatusProvider);
@@ -654,6 +666,35 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
+                  ValueListenableBuilder<String?>(
+                    valueListenable: SyncService.syncProgressNotifier,
+                    builder: (context, progress, _) {
+                      if (progress == null) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Row(
+                          children: [
+                            const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                progress,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF1D4ED8),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                   _buildHonestSyncStatusCard(ref),
                   const SizedBox(height: 16),
                   SizedBox(
@@ -788,6 +829,62 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                               fontSize: 12)),
                       style: OutlinedButton.styleFrom(
                         side: const BorderSide(color: Color(0xFF2E7D32)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        final nowStr =
+                            DateFormat('HH:mm:ss').format(DateTime.now());
+                        ref.read(syncLogsProvider.notifier).addLog(
+                            '$nowStr: Memulai tarik ulang penuh dari Supabase...');
+                        try {
+                          await SyncService.fullRepull();
+                          final okStr =
+                              DateFormat('HH:mm:ss').format(DateTime.now());
+                          final totalDur = SyncService.lastTotalSyncDuration;
+                          final durInfo = totalDur != null
+                              ? ' (${totalDur.inMilliseconds}ms)'
+                              : '';
+                          ref.read(syncLogsProvider.notifier).addLog(
+                              '$okStr: Tarik ulang penuh selesai$durInfo.');
+                          ref.invalidate(recapsProvider);
+                          ref.invalidate(platformDistributionProvider);
+                          ref.invalidate(syncStatusProvider);
+                          ref.invalidate(accountBalancesProvider);
+                          ref.invalidate(goalsProvider);
+                          messenger.showSnackBar(
+                            const SnackBar(
+                              content: Text('Tarik ulang penuh selesai'),
+                              backgroundColor: Color(0xFF1D4ED8),
+                            ),
+                          );
+                        } catch (e) {
+                          ref.invalidate(syncStatusProvider);
+                          messenger.showSnackBar(
+                            SnackBar(
+                              content: Text('Gagal tarik ulang penuh: $e'),
+                              backgroundColor: Colors.redAccent,
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.cloud_download_outlined,
+                          color: Color(0xFF1D4ED8)),
+                      label: const Text('TARIK ULANG PENUH DARI CLOUD',
+                          style: TextStyle(
+                              color: Color(0xFF1D4ED8),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12)),
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Color(0xFF1D4ED8)),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
                         padding: const EdgeInsets.symmetric(vertical: 12),

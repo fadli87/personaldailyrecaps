@@ -1,4 +1,5 @@
-import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show ValueNotifier, debugPrint, visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -61,6 +62,12 @@ typedef UpsertRowFn = Future<void> Function(
   String? onConflict,
 );
 
+typedef UpsertBatchFn = Future<void> Function(
+  String table,
+  List<Map<String, dynamic>> rows,
+  String? onConflict,
+);
+
 /// Sinkronisasi SQLite <-> Supabase.
 /// - Baris lokal `is_synced = 0` tidak ditimpa oleh pull.
 /// - Isolasi per baris pada push: 1 baris gagal tidak memblokir baris lain.
@@ -68,6 +75,21 @@ typedef UpsertRowFn = Future<void> Function(
 /// - Mendukung semua 16 tabel termasuk goals, goal_accounts, debts, debt_entries, asset_valuations.
 class SyncService {
   static const String _lastSuccessPrefsKey = 'sync_last_success_at';
+  static const String _lastPullPrefix = 'sync_last_pull_';
+
+  /// Hapus cursor pull inkremental agar sync berikutnya menarik ulang semua baris.
+  static Future<void> resetPullCursors() async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final t in syncOrder) {
+      await prefs.remove('$_lastPullPrefix$t');
+    }
+  }
+
+  /// Tarik ulang penuh semua tabel (mengabaikan cursor `last_pull_at`).
+  static Future<void> fullRepull() async {
+    await resetPullCursors();
+    await sync();
+  }
 
   static SupabaseClient? get _client {
     try {
@@ -158,12 +180,19 @@ class SyncService {
     return (null, error.toString());
   }
 
+  static final ValueNotifier<String?> syncProgressNotifier =
+      ValueNotifier<String?>(null);
+  static Map<String, Duration> lastSyncTimings = const {};
+  static Duration? lastTotalSyncDuration;
+
   static Future<void> sync() => singleFlightSync(_runSync);
 
   static Future<void> _runSync() async {
     final client = _client;
     if (client == null) return;
 
+    final totalSw = Stopwatch()..start();
+    final timings = <String, Duration>{};
     final errors = <String>[];
 
     Future<void> guard(String label, Future<void> Function() fn) async {
@@ -176,49 +205,77 @@ class SyncService {
       }
     }
 
-    // 1. Penghapusan dulu agar data yang dihapus tidak dibuat ulang.
-    await guard('hapus', _syncDeletions);
+    try {
+      // 1. Penghapusan dulu agar data yang dihapus tidak dibuat ulang.
+      syncProgressNotifier.value = 'Menghapus antrean hapus...';
+      await guard('hapus', _syncDeletions);
 
-    // 2. Push perubahan lokal (terisolasi per baris).
-    int rowFailures = 0;
-    for (final t in syncOrder) {
-      try {
-        rowFailures += await _pushTable(t);
-      } catch (e) {
-        final formatted = formatSyncError(e);
-        debugPrint('Sync push $t gagal: ${formatted.$2}');
-        errors.add('push $t: ${formatted.$2}');
+      // 2. Push perubahan lokal (terisolasi per baris).
+      int rowFailures = 0;
+      for (var i = 0; i < syncOrder.length; i++) {
+        final t = syncOrder[i];
+        syncProgressNotifier.value =
+            'Mengirim $t (${i + 1}/${syncOrder.length})';
+        final sw = Stopwatch()..start();
+        try {
+          rowFailures += await _pushTable(t);
+        } catch (e) {
+          final formatted = formatSyncError(e);
+          debugPrint('Sync push $t gagal: ${formatted.$2}');
+          errors.add('push $t: ${formatted.$2}');
+        } finally {
+          sw.stop();
+          timings['push $t'] = sw.elapsed;
+          debugPrint('[SyncTiming] push $t: ${sw.elapsedMilliseconds} ms');
+        }
       }
-    }
 
-    // 3. Pull perubahan remote.
-    for (final t in syncOrder) {
-      await guard('pull $t', () => _pullTable(t));
-    }
-
-    // 4. Cermin dompet bersama dari Personal Finance (PF -> SF Daily),
-    // dengan proteksi tidak menimpa opening_balance/opening_date akun terkunci.
-    await guard('mirror pf_accounts', _mirrorPfAccounts);
-
-    // 5. Bersihkan catatan kegagalan basi untuk baris yang sudah sinkron.
-    await guard('cleanup sync_failures', () async {
-      final db = await LocalDb.instance.database;
-      await cleanupStaleSyncFailures(db);
-    });
-
-    if (errors.isEmpty && rowFailures == 0) {
-      await _saveLastSuccessTime(DateTime.now());
-    }
-
-    if (errors.isNotEmpty || rowFailures > 0) {
-      final summaryParts = <String>[];
-      if (rowFailures > 0) {
-        summaryParts.add('$rowFailures baris ditolak server');
+      // 3. Pull perubahan remote.
+      for (var i = 0; i < syncOrder.length; i++) {
+        final t = syncOrder[i];
+        syncProgressNotifier.value =
+            'Menarik $t (${i + 1}/${syncOrder.length})';
+        final sw = Stopwatch()..start();
+        await guard('pull $t', () => _pullTable(t));
+        sw.stop();
+        timings['pull $t'] = sw.elapsed;
+        debugPrint('[SyncTiming] pull $t: ${sw.elapsedMilliseconds} ms');
       }
-      if (errors.isNotEmpty) {
-        summaryParts.add('${errors.length} proses gagal (${errors.first})');
+
+      // 4. Cermin dompet bersama dari Personal Finance (PF -> SF Daily),
+      // dengan proteksi tidak menimpa opening_balance/opening_date akun terkunci.
+      syncProgressNotifier.value = 'Menyelaraskan cermin PF...';
+      await guard('mirror pf_accounts', _mirrorPfAccounts);
+
+      // 5. Bersihkan catatan kegagalan basi untuk baris yang sudah sinkron.
+      await guard('cleanup sync_failures', () async {
+        final db = await LocalDb.instance.database;
+        await cleanupStaleSyncFailures(db);
+      });
+
+      totalSw.stop();
+      lastSyncTimings = Map.unmodifiable(timings);
+      lastTotalSyncDuration = totalSw.elapsed;
+      debugPrint(
+          '[SyncTiming] TOTAL sync: ${totalSw.elapsedMilliseconds} ms');
+
+      if (errors.isEmpty && rowFailures == 0) {
+        await _saveLastSuccessTime(DateTime.now());
       }
-      throw StateError('Sinkronisasi sebagian gagal: ${summaryParts.join(', ')}');
+
+      if (errors.isNotEmpty || rowFailures > 0) {
+        final summaryParts = <String>[];
+        if (rowFailures > 0) {
+          summaryParts.add('$rowFailures baris ditolak server');
+        }
+        if (errors.isNotEmpty) {
+          summaryParts.add('${errors.length} proses gagal (${errors.first})');
+        }
+        throw StateError(
+            'Sinkronisasi sebagian gagal: ${summaryParts.join(', ')}');
+      }
+    } finally {
+      syncProgressNotifier.value = null;
     }
   }
 
@@ -581,6 +638,103 @@ class SyncService {
     return removed;
   }
 
+  /// Mendorong baris `is_synced = 0` untuk satu tabel dalam batch (maks [batchSize] baris).
+  /// Jika satu batch gagal, otomatis fallback baris per baris untuk mengisolasi baris bermasalah.
+  @visibleForTesting
+  static Future<int> pushTableBatchedWithAdapter(
+    Database db,
+    String table,
+    UpsertBatchFn upsertBatchFn,
+    UpsertRowFn upsertRowFn, {
+    int batchSize = 100,
+  }) async {
+    if (!await _tableExists(db, table)) return 0;
+
+    final cols = await _localCols(db, table);
+    if (!cols.contains('is_synced')) return 0;
+
+    final pk = _pk[table] ?? 'id';
+    final onConflict = _onConflict[table];
+    final boolCols = _boolCols[table] ?? const <String>[];
+
+    final rows = await db.query(table, where: 'is_synced = 0');
+    if (rows.isEmpty) return 0;
+
+    // daily_recap memakai jalur per-baris agar rekonsiliasi ID server tetap presisi.
+    if (table == 'daily_recap') {
+      return pushTableWithAdapter(db, table, upsertRowFn);
+    }
+
+    int failedCount = 0;
+    for (var start = 0; start < rows.length; start += batchSize) {
+      final end =
+          (start + batchSize > rows.length) ? rows.length : start + batchSize;
+      final chunk = rows.sublist(start, end);
+
+      final payload = <Map<String, dynamic>>[];
+      for (final r in chunk) {
+        final data = Map<String, dynamic>.from(r)..remove('is_synced');
+        for (final c in boolCols) {
+          if (data[c] != null) data[c] = data[c] == 1;
+        }
+        payload.add(data);
+      }
+
+      try {
+        await upsertBatchFn(table, payload, onConflict);
+        await db.transaction((txn) async {
+          final batch = txn.batch();
+          for (var i = 0; i < chunk.length; i++) {
+            final r = chunk[i];
+            final recordId = r[pk].toString();
+            final effectivePk = payload[i][pk] ?? r[pk];
+            batch.update(
+              table,
+              {'is_synced': 1},
+              where: '$pk = ?',
+              whereArgs: [effectivePk],
+            );
+            if (await _tableExists(txn, 'sync_failures')) {
+              batch.delete(
+                'sync_failures',
+                where: 'table_name = ? AND record_id IN (?, ?)',
+                whereArgs: [table, recordId, effectivePk.toString()],
+              );
+            }
+          }
+          await batch.commit(noResult: true);
+        });
+      } catch (_) {
+        // Fallback baris per baris untuk mengisolasi baris yang ditolak server.
+        for (var i = 0; i < chunk.length; i++) {
+          final r = chunk[i];
+          final recordId = r[pk].toString();
+          final data = payload[i];
+          try {
+            await upsertRowFn(table, data, onConflict);
+            final effectivePk = data[pk] ?? r[pk];
+            await db.update(
+              table,
+              {'is_synced': 1},
+              where: '$pk = ?',
+              whereArgs: [effectivePk],
+            );
+            await _clearSyncFailure(db, table, recordId);
+            await _clearSyncFailure(db, table, effectivePk.toString());
+          } catch (e) {
+            failedCount++;
+            final formatted = formatSyncError(e);
+            debugPrint('Push $table/$recordId gagal: ${formatted.$2}');
+            await _recordSyncFailure(
+                db, table, recordId, formatted.$1, formatted.$2);
+          }
+        }
+      }
+    }
+
+    return failedCount;
+  }
+
   /// Mendorong baris `is_synced = 0` untuk satu tabel dengan isolasi error per baris.
   /// Mengembalikan jumlah baris yang gagal.
   @visibleForTesting
@@ -780,7 +934,11 @@ class SyncService {
     if (client == null) return 0;
     final db = await LocalDb.instance.database;
 
-    return pushTableWithAdapter(db, table, (tbl, data, onConflict) async {
+    Future<void> upsertSingle(
+      String tbl,
+      Map<String, dynamic> data,
+      String? onConflict,
+    ) async {
       // Tahap 0.7: untuk daily_recap, jika server sudah punya baris untuk tanggal
       // tersebut dengan id berbeda, pakai id server agar tidak bentrok FK/23505.
       if (tbl == 'daily_recap' && data['tanggal'] != null && data['id'] != null) {
@@ -845,6 +1003,187 @@ class SyncService {
         }
         rethrow;
       }
+    }
+
+    Future<void> upsertBatch(
+      String tbl,
+      List<Map<String, dynamic>> rows,
+      String? onConflict,
+    ) async {
+      if (onConflict != null) {
+        await client.from(tbl).upsert(rows, onConflict: onConflict);
+      } else {
+        await client.from(tbl).upsert(rows);
+      }
+    }
+
+    return pushTableBatchedWithAdapter(db, table, upsertBatch, upsertSingle);
+  }
+
+  static String? _businessKeyForTable(
+      String table, Map<String, dynamic> data) {
+    switch (table) {
+      case 'daily_recap':
+        return data['tanggal']?.toString();
+      case 'task_completions':
+        if (data['task_id'] == null || data['tanggal'] == null) return null;
+        return '${data['task_id']}|${data['tanggal']}';
+      case 'asset_valuations':
+        if (data['account_id'] == null || data['date'] == null) return null;
+        return '${data['account_id']}|${data['date']}';
+      case 'vehicle_logs':
+        if (data['vehicle_id'] == null || data['tanggal'] == null) return null;
+        return '${data['vehicle_id']}|${data['tanggal']}';
+      case 'goal_accounts':
+        if (data['goal_id'] == null || data['account_id'] == null) return null;
+        return '${data['goal_id']}|${data['account_id']}';
+      default:
+        return null;
+    }
+  }
+
+  /// Menulis satu chunk hasil pull ke SQLite dalam 1 transaksi + batch.
+  /// Mengambil daftar `is_synced=0` dan peta kunci UNIQUE bisnis sekali di awal,
+  /// sehingga tidak ada ribuan SELECT/INSERT terpisah di Windows FFI.
+  @visibleForTesting
+  static Future<void> applyPulledRowsInBatch(
+    Database db,
+    String table,
+    List<Map<String, dynamic>> remoteRows, {
+    Set<String> pendingDeletions = const {},
+  }) async {
+    if (remoteRows.isEmpty) return;
+
+    final pk = _pk[table] ?? 'id';
+    final cols = await _localCols(db, table);
+    final hasIsSynced = cols.contains('is_synced');
+    final boolCols = _boolCols[table] ?? const <String>[];
+
+    // Untuk daily_recap, rekonsiliasi ID yang tanggalnya sama dengan ID berbeda
+    // harus dilakukan sebelum membuka transaksi batch karena reconcileDailyRecapId
+    // memakai transaksi internalnya sendiri.
+    final reconciledLocalIds = <String, String>{};
+    if (table == 'daily_recap') {
+      final existingRecaps = await db.query(
+        'daily_recap',
+        columns: hasIsSynced ? ['id', 'tanggal', 'is_synced'] : ['id', 'tanggal'],
+      );
+      final byTanggal = <String, ({String id, int isSynced})>{};
+      for (final r in existingRecaps) {
+        final tgl = r['tanggal']?.toString();
+        if (tgl != null) {
+          byTanggal[tgl] = (
+            id: r['id'].toString(),
+            isSynced: hasIsSynced ? ((r['is_synced'] as int?) ?? 1) : 1,
+          );
+        }
+      }
+      for (final rr in remoteRows) {
+        final id = rr[pk].toString();
+        if (pendingDeletions.contains(id)) continue;
+        final tgl = rr['tanggal']?.toString();
+        if (tgl != null && byTanggal.containsKey(tgl)) {
+          final existing = byTanggal[tgl]!;
+          if (existing.id != id) {
+            await reconcileDailyRecapId(db, oldId: existing.id, newId: id);
+            reconciledLocalIds[id] =
+                existing.isSynced == 1 ? 'update' : 'skip';
+          }
+        }
+      }
+    }
+
+    await db.transaction((txn) async {
+      // 1 SELECT untuk semua PK & status is_synced di tabel ini
+      final localRows = await txn.query(
+        table,
+        columns: hasIsSynced ? [pk, 'is_synced'] : [pk],
+      );
+      final localIdSet = <String>{};
+      final unsyncedIdSet = <String>{};
+      for (final r in localRows) {
+        final rid = r[pk].toString();
+        localIdSet.add(rid);
+        if (hasIsSynced && ((r['is_synced'] as int?) ?? 1) == 0) {
+          unsyncedIdSet.add(rid);
+        }
+      }
+
+      // 1 SELECT untuk kunci UNIQUE bisnis (jika tabel memilikinya)
+      final businessMap = <String, ({String id, int isSynced})>{};
+      if (table == 'task_completions' ||
+          table == 'asset_valuations' ||
+          table == 'vehicle_logs' ||
+          table == 'goal_accounts') {
+        final keyCols = switch (table) {
+          'task_completions' => ['id', 'task_id', 'tanggal'],
+          'asset_valuations' => ['id', 'account_id', 'date'],
+          'vehicle_logs' => ['id', 'vehicle_id', 'tanggal'],
+          'goal_accounts' => ['id', 'goal_id', 'account_id'],
+          _ => <String>[],
+        };
+        final existingBiz = await txn.query(
+          table,
+          columns: [...keyCols, if (hasIsSynced) 'is_synced'],
+        );
+        for (final r in existingBiz) {
+          final bKey = _businessKeyForTable(table, r);
+          if (bKey != null) {
+            businessMap[bKey] = (
+              id: r['id'].toString(),
+              isSynced: hasIsSynced ? ((r['is_synced'] as int?) ?? 1) : 1,
+            );
+          }
+        }
+      }
+
+      final batch = txn.batch();
+      for (final rr in remoteRows) {
+        final id = rr[pk].toString();
+        if (pendingDeletions.contains(id)) continue;
+
+        final data = <String, dynamic>{};
+        rr.forEach((k, v) {
+          if (cols.contains(k)) data[k] = v;
+        });
+        for (final c in boolCols) {
+          if (data[c] is bool) data[c] = (data[c] as bool) ? 1 : 0;
+        }
+        if (hasIsSynced) {
+          data['is_synced'] = 1;
+        }
+
+        if (table == 'daily_recap' && reconciledLocalIds.containsKey(id)) {
+          if (reconciledLocalIds[id] == 'update') {
+            batch.update(table, data, where: '$pk = ?', whereArgs: [id]);
+          }
+          continue;
+        }
+
+        final bKey = _businessKeyForTable(table, data);
+        if (bKey != null && businessMap.containsKey(bKey)) {
+          final existing = businessMap[bKey]!;
+          if (existing.id != id) {
+            if (existing.isSynced == 1) {
+              batch.delete(table, where: 'id = ?', whereArgs: [existing.id]);
+              batch.insert(table, data);
+              localIdSet.remove(existing.id);
+              localIdSet.add(id);
+              businessMap[bKey] = (id: id, isSynced: 1);
+            }
+            continue;
+          }
+        }
+
+        if (!localIdSet.contains(id)) {
+          batch.insert(table, data);
+          localIdSet.add(id);
+        } else if (!unsyncedIdSet.contains(id)) {
+          batch.update(table, data, where: '$pk = ?', whereArgs: [id]);
+        }
+      }
+
+      await batch.commit(noResult: true);
     });
   }
 
@@ -856,7 +1195,6 @@ class SyncService {
 
     final pk = _pk[table] ?? 'id';
     final cols = await _localCols(db, table);
-    final boolCols = _boolCols[table] ?? const <String>[];
 
     final hasPendingTable = await _tableExists(db, 'pending_deletions');
     final pending = hasPendingTable
@@ -870,169 +1208,37 @@ class SyncService {
             .toSet()
         : <String>{};
 
+    final prefs = await SharedPreferences.getInstance();
+    final lastPullRaw = prefs.getString('$_lastPullPrefix$table');
+    final lastPullAt =
+        lastPullRaw != null ? DateTime.tryParse(lastPullRaw) : null;
+    final canIncremental = lastPullAt != null && cols.contains('updated_at');
+    final cutoffIso = canIncremental
+        ? lastPullAt.subtract(const Duration(minutes: 5)).toUtc().toIso8601String()
+        : null;
+    final pullStartedAt = DateTime.now().toUtc();
+
     const pageSize = 1000; // batas default PostgREST
     var from = 0;
     while (true) {
-      final chunk = await client
-          .from(table)
-          .select()
-          .order(pk)
-          .range(from, from + pageSize - 1);
+      final base = client.from(table).select();
+      final filtered = cutoffIso != null ? base.gt('updated_at', cutoffIso) : base;
+      final chunk = await filtered.order(pk).range(from, from + pageSize - 1);
 
-      for (final rr in chunk) {
-        final id = rr[pk].toString();
-        if (pending.contains(id)) continue;
-
-        // Buang kolom yang tidak ada di SQLite (mis. user_id), konversi boolean.
-        final data = <String, dynamic>{};
-        rr.forEach((k, v) {
-          if (cols.contains(k)) data[k] = v;
-        });
-        for (final c in boolCols) {
-          if (data[c] is bool) data[c] = (data[c] as bool) ? 1 : 0;
-        }
-        if (cols.contains('is_synced')) {
-          data['is_synced'] = 1;
-        }
-
-        // Penanganan khusus UNIQUE(tanggal) pada daily_recap saat pull
-        if (table == 'daily_recap' && data['tanggal'] != null) {
-          final byKey = await db.query(
-            'daily_recap',
-            columns: ['id', 'is_synced'],
-            where: 'tanggal = ?',
-            whereArgs: [data['tanggal']],
-            limit: 1,
-          );
-          if (byKey.isNotEmpty) {
-            final localId = byKey.first['id'] as String;
-            final localSynced = (byKey.first['is_synced'] as int?) ?? 1;
-            if (localId != id) {
-              await reconcileDailyRecapId(db, oldId: localId, newId: id);
-              if (localSynced == 1) {
-                await db.update('daily_recap', data, where: 'id = ?', whereArgs: [id]);
-              }
-              continue;
-            }
-          }
-        }
-
-        // Penanganan khusus UNIQUE(task_id, tanggal) pada task_completions saat pull
-        if (table == 'task_completions' &&
-            data['task_id'] != null &&
-            data['tanggal'] != null) {
-          final byKey = await db.query(
-            'task_completions',
-            columns: ['id', 'is_synced'],
-            where: 'task_id = ? AND tanggal = ?',
-            whereArgs: [data['task_id'], data['tanggal']],
-            limit: 1,
-          );
-          if (byKey.isNotEmpty) {
-            final localId = byKey.first['id'] as String;
-            final localSynced = (byKey.first['is_synced'] as int?) ?? 1;
-            if (localId != id) {
-              if (localSynced == 1) {
-                await db.delete('task_completions',
-                    where: 'id = ?', whereArgs: [localId]);
-                await db.insert('task_completions', data);
-              }
-              continue;
-            }
-          }
-        }
-
-        // Penanganan khusus UNIQUE(account_id, date) pada asset_valuations saat pull
-        if (table == 'asset_valuations' &&
-            data['account_id'] != null &&
-            data['date'] != null) {
-          final byKey = await db.query(
-            'asset_valuations',
-            columns: ['id', 'is_synced'],
-            where: 'account_id = ? AND date = ?',
-            whereArgs: [data['account_id'], data['date']],
-            limit: 1,
-          );
-          if (byKey.isNotEmpty) {
-            final localId = byKey.first['id'] as String;
-            final localSynced = (byKey.first['is_synced'] as int?) ?? 1;
-            if (localId != id) {
-              if (localSynced == 1) {
-                await db.delete('asset_valuations',
-                    where: 'id = ?', whereArgs: [localId]);
-                await db.insert('asset_valuations', data);
-              }
-              continue;
-            }
-          }
-        }
-
-        // Penanganan khusus UNIQUE(vehicle_id, tanggal) saat pull agar tidak konflik id lokal
-        if (table == 'vehicle_logs' &&
-            data['vehicle_id'] != null &&
-            data['tanggal'] != null) {
-          final byKey = await db.query(
-            'vehicle_logs',
-            columns: ['id', 'is_synced'],
-            where: 'vehicle_id = ? AND tanggal = ?',
-            whereArgs: [data['vehicle_id'], data['tanggal']],
-            limit: 1,
-          );
-          if (byKey.isNotEmpty) {
-            final localId = byKey.first['id'] as String;
-            final localSynced = (byKey.first['is_synced'] as int?) ?? 1;
-            if (localId != id) {
-              if (localSynced == 1) {
-                await db.delete('vehicle_logs',
-                    where: 'id = ?', whereArgs: [localId]);
-                await db.insert('vehicle_logs', data);
-              }
-              continue;
-            }
-          }
-        }
-
-        // Penanganan khusus UNIQUE(goal_id, account_id) saat pull
-        if (table == 'goal_accounts' &&
-            data['goal_id'] != null &&
-            data['account_id'] != null) {
-          final byKey = await db.query(
-            'goal_accounts',
-            columns: ['id', 'is_synced'],
-            where: 'goal_id = ? AND account_id = ?',
-            whereArgs: [data['goal_id'], data['account_id']],
-            limit: 1,
-          );
-          if (byKey.isNotEmpty) {
-            final localId = byKey.first['id'] as String;
-            final localSynced = (byKey.first['is_synced'] as int?) ?? 1;
-            if (localId != id) {
-              if (localSynced == 1) {
-                await db.delete('goal_accounts',
-                    where: 'id = ?', whereArgs: [localId]);
-                await db.insert('goal_accounts', data);
-              }
-              continue;
-            }
-          }
-        }
-
-        final local = await db.query(
-          table,
-          columns: cols.contains('is_synced') ? ['is_synced'] : [pk],
-          where: '$pk = ?',
-          whereArgs: [id],
-        );
-        if (local.isEmpty) {
-          await db.insert(table, data);
-        } else if (!cols.contains('is_synced') ||
-            (local.first['is_synced'] as int) == 1) {
-          await db.update(table, data, where: '$pk = ?', whereArgs: [id]);
-        }
-      }
+      await applyPulledRowsInBatch(
+        db,
+        table,
+        List<Map<String, dynamic>>.from(chunk),
+        pendingDeletions: pending,
+      );
 
       if (chunk.length < pageSize) break;
       from += pageSize;
     }
+
+    await prefs.setString(
+      '$_lastPullPrefix$table',
+      pullStartedAt.toIso8601String(),
+    );
   }
 }

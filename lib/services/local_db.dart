@@ -1,4 +1,5 @@
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
@@ -208,6 +209,10 @@ class LocalDb {
       dbPath,
       version: 18,
       onOpen: (db) async {
+        if (!kIsWeb && Platform.isWindows) {
+          await db.rawQuery('PRAGMA journal_mode=WAL');
+          await db.rawQuery('PRAGMA synchronous=NORMAL');
+        }
         await _ensureDefensiveSchema(db);
       },
       onCreate: (db, version) async {
