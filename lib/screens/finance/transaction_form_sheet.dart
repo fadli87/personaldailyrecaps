@@ -281,37 +281,28 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
       return;
     }
 
-    // Poin U: Saran jika memilih Pengeluaran dengan kategori Biaya investasi
+    // Poin Z: Saran jika memilih Pengeluaran dengan kategori Biaya investasi
     if (_kind == 'expense' && _selectedCategory == kInvestmentExpenseCategory) {
-      final switchToTransfer = await showDialog<bool>(
+      final proceedAsExpense = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Top Up Investasi?'),
           content: const Text(
-            'Ini top up / beli investasi? Gunakan Transfer dari dompet ke aset agar modal tercatat benar, bukan pengeluaran.',
+            'Jika ini pembelian / top up investasi, gunakan tombol "Beli / Top Up" di halaman Investasi agar modal dan saldo dompet tercatat benar.',
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Lanjut sebagai Biaya'),
+              child: const Text('Batal'),
             ),
             ElevatedButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Ganti ke Transfer'),
+              child: const Text('Lanjut sebagai Biaya'),
             ),
           ],
         ),
       );
-      if (switchToTransfer == null) return;
-      if (switchToTransfer) {
-        if (mounted) {
-          setState(() {
-            _kind = 'transfer';
-            _selectedCategory = null;
-          });
-        }
-        return;
-      }
+      if (proceedAsExpense != true) return;
     }
 
     // Poin U: Peringatan jika tanggal transaksi sebelum opening_date rekening/aset
@@ -759,9 +750,15 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                 loading: () => const LinearProgressIndicator(),
                 error: (e, _) => Text('Gagal memuat rekening: $e'),
                 data: (accounts) {
-                  final activeAccounts =
-                      accounts.where((a) => a.isActive).toList();
-                  if (activeAccounts.isNotEmpty && _accountId == null) {
+                  // Poin Z: Form Transfer manual hanya untuk dompet likuid (bukan aset/investasi)
+                  final activeAccounts = accounts
+                      .where((a) =>
+                          a.isActive &&
+                          (_kind != 'transfer' || !a.isAssetOrInvestment))
+                      .toList();
+                  if (activeAccounts.isNotEmpty &&
+                      (_accountId == null ||
+                          !activeAccounts.any((a) => a.id == _accountId))) {
                     _accountId = activeAccounts.first.id;
                   }
                   return DropdownButtonFormField<String>(
@@ -798,9 +795,12 @@ class _TransactionFormSheetState extends ConsumerState<TransactionFormSheet> {
                   loading: () => const SizedBox(),
                   error: (_, __) => const SizedBox(),
                   data: (accounts) {
-                    final activeAccounts =
-                        accounts.where((a) => a.isActive).toList();
-                    if (activeAccounts.isNotEmpty && _toAccountId == null) {
+                    final activeAccounts = accounts
+                        .where((a) => a.isActive && !a.isAssetOrInvestment)
+                        .toList();
+                    if (activeAccounts.isNotEmpty &&
+                        (_toAccountId == null ||
+                            !activeAccounts.any((a) => a.id == _toAccountId))) {
                       _toAccountId = activeAccounts.first.id;
                     }
                     return DropdownButtonFormField<String>(

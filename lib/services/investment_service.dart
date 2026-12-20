@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../logic/ledger_math.dart';
 import '../models/account.dart';
@@ -60,6 +62,30 @@ class NetWorthSummary {
 
   int get netWorth => totalLiquidity + totalAssetMarketValue;
   int get afterDebt => netWorth - totalDebtRemaining;
+}
+
+enum InvestmentHistoryKind { buy, sell, valuation, income, expense, correction }
+
+class InvestmentHistoryItem {
+  final String id;
+  final InvestmentHistoryKind kind;
+  final DateTime date;
+  final DateTime createdAt;
+  final String title;
+  final String subtitle;
+  final int? amount;
+  final bool canSoftDelete;
+
+  const InvestmentHistoryItem({
+    required this.id,
+    required this.kind,
+    required this.date,
+    required this.createdAt,
+    required this.title,
+    required this.subtitle,
+    this.amount,
+    this.canSoftDelete = true,
+  });
 }
 
 class InvestmentService {
@@ -367,6 +393,7 @@ class InvestmentService {
     required String toWalletId,
     required int sellAmount,
     required DateTime tanggal,
+    double? sellQuantity,
     String? note,
   }) async {
     if (sellAmount <= 0) {
@@ -391,7 +418,7 @@ class InvestmentService {
         .toIso8601String()
         .split('T')
         .first;
-    final uuid = const Uuid();
+    const uuid = Uuid();
 
     await db.transaction((txn) async {
       if (preview.gainOrLoss >= 0) {
@@ -472,6 +499,30 @@ class InvestmentService {
           });
         }
       }
+
+      if (sellQuantity != null && sellQuantity > 0) {
+        final assetRows = await txn.query(
+          'accounts',
+          columns: ['quantity'],
+          where: 'id = ?',
+          whereArgs: [assetId],
+          limit: 1,
+        );
+        final oldQty = assetRows.isNotEmpty
+            ? ((assetRows.first['quantity'] as num?)?.toDouble() ?? 0.0)
+            : 0.0;
+        final nextQty = (oldQty - sellQuantity).clamp(0.0, double.infinity);
+        await txn.update(
+          'accounts',
+          {
+            'quantity': nextQty,
+            'updated_at': nowStr,
+            'is_synced': 0,
+          },
+          where: 'id = ?',
+          whereArgs: [assetId],
+        );
+      }
     });
 
     Future.microtask(() => SyncService.sync());
@@ -515,5 +566,219 @@ class InvestmentService {
     });
 
     Future.microtask(() => SyncService.sync());
+  }
+
+  static const String _correctionLogKey = 'investment_correction_logs_v1';
+
+  /// Koreksi data aset tanpa mengubah saldo dompet apa pun.
+  Future<void> correctAssetData({
+    required String assetId,
+    required String name,
+    String? subtype,
+    String? platform,
+    double? quantity,
+    required int openingBalance,
+    String? reason,
+  }) async {
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      throw ArgumentError('Nama aset wajib diisi.');
+    }
+    final db = await LocalDb.instance.database;
+    final rows = await db.query(
+      'accounts',
+      where: 'id = ?',
+      whereArgs: [assetId],
+      limit: 1,
+    );
+    if (rows.isEmpty) {
+      throw StateError('Aset tidak ditemukan.');
+    }
+    final oldAcc = Account.fromMap(rows.first);
+    if (!isSubtypeUnitConsistent(subtype: subtype, unit: oldAcc.unit)) {
+      throw ArgumentError(
+        'Satuan gram hanya cocok untuk jenis Emas / Logam.',
+      );
+    }
+
+    final nowStr = DateTime.now().toIso8601String();
+    await db.update(
+      'accounts',
+      {
+        'name': trimmedName,
+        'subtype': subtype?.trim().isEmpty == true ? null : subtype?.trim(),
+        'platform': platform?.trim().isEmpty == true ? null : platform?.trim(),
+        'quantity': quantity,
+        'opening_balance': openingBalance,
+        'updated_at': nowStr,
+        'is_synced': 0,
+      },
+      where: 'id = ?',
+      whereArgs: [assetId],
+    );
+
+    // Simpan log koreksi lokal (tanpa mengubah skema database).
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_correctionLogKey);
+    final List<dynamic> logs =
+        raw != null && raw.isNotEmpty ? (jsonDecode(raw) as List<dynamic>) : [];
+    logs.add({
+      'id': const Uuid().v4(),
+      'account_id': assetId,
+      'created_at': nowStr,
+      'old_name': oldAcc.name,
+      'new_name': trimmedName,
+      'old_subtype': oldAcc.subtype,
+      'new_subtype': subtype?.trim(),
+      'old_platform': oldAcc.platform,
+      'new_platform': platform?.trim(),
+      'old_quantity': oldAcc.quantity,
+      'new_quantity': quantity,
+      'old_opening_balance': oldAcc.openingBalance,
+      'new_opening_balance': openingBalance,
+      'reason': reason?.trim().isEmpty == true ? 'Koreksi data aset' : reason?.trim(),
+    });
+    await prefs.setString(_correctionLogKey, jsonEncode(logs));
+
+    Future.microtask(() => SyncService.sync());
+  }
+
+  /// Riwayat kronologis satu daftar untuk Layar Detail Aset (pembelian, penjualan, pembaruan harga, koreksi).
+  Future<List<InvestmentHistoryItem>> getAssetHistory(String accountId) async {
+    final db = await LocalDb.instance.database;
+    final items = <InvestmentHistoryItem>[];
+
+    final txRows = await db.query(
+      'transactions',
+      where: '(account_id = ? OR to_account_id = ?) AND deleted_at IS NULL',
+      whereArgs: [accountId, accountId],
+      orderBy: 'tanggal DESC, created_at DESC',
+    );
+    for (final r in txRows) {
+      final id = r['id'] as String;
+      final kind = r['kind'] as String;
+      final amount = (r['amount'] as num).toInt();
+      final date = DateTime.tryParse(r['tanggal'] as String) ?? DateTime.now();
+      final createdAt =
+          DateTime.tryParse(r['created_at'] as String? ?? '') ?? date;
+      final note = (r['note'] as String?)?.trim();
+      final fromId = r['account_id'] as String?;
+      final toId = r['to_account_id'] as String?;
+
+      if (kind == 'transfer' && toId == accountId) {
+        items.add(InvestmentHistoryItem(
+          id: id,
+          kind: InvestmentHistoryKind.buy,
+          date: date,
+          createdAt: createdAt,
+          title: 'Beli / Top Up',
+          subtitle: note?.isNotEmpty == true ? note! : 'Masuk dari dompet',
+          amount: amount,
+        ));
+      } else if (kind == 'transfer' && fromId == accountId) {
+        items.add(InvestmentHistoryItem(
+          id: id,
+          kind: InvestmentHistoryKind.sell,
+          date: date,
+          createdAt: createdAt,
+          title: 'Jual / Cairkan',
+          subtitle: note?.isNotEmpty == true ? note! : 'Keluar ke dompet',
+          amount: amount,
+        ));
+      } else if (kind == 'income') {
+        items.add(InvestmentHistoryItem(
+          id: id,
+          kind: InvestmentHistoryKind.income,
+          date: date,
+          createdAt: createdAt,
+          title: (r['category'] as String?) ?? 'Hasil investasi',
+          subtitle: note?.isNotEmpty == true ? note! : 'Pemasukan aset',
+          amount: amount,
+        ));
+      } else if (kind == 'expense') {
+        items.add(InvestmentHistoryItem(
+          id: id,
+          kind: InvestmentHistoryKind.expense,
+          date: date,
+          createdAt: createdAt,
+          title: (r['category'] as String?) ?? 'Biaya investasi',
+          subtitle: note?.isNotEmpty == true ? note! : 'Pengeluaran aset',
+          amount: amount,
+        ));
+      }
+    }
+
+    final valuations = await getValuations(accountId);
+    for (final v in valuations) {
+      final subtitleParts = <String>[
+        if (v.unitPrice != null) 'Harga unit: ${v.unitPrice}',
+        if (v.quantity != null) 'Unit: ${v.quantity}',
+        if (v.note != null && v.note!.trim().isNotEmpty) v.note!.trim(),
+      ];
+      items.add(InvestmentHistoryItem(
+        id: v.id,
+        kind: InvestmentHistoryKind.valuation,
+        date: v.date,
+        createdAt: v.createdAt,
+        title: 'Perbarui Harga',
+        subtitle:
+            subtitleParts.isEmpty ? 'Valuasi pasar' : subtitleParts.join(' • '),
+        amount: v.value,
+      ));
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_correctionLogKey);
+    if (raw != null && raw.isNotEmpty) {
+      final logs = jsonDecode(raw) as List<dynamic>;
+      for (final entry in logs) {
+        final m = Map<String, dynamic>.from(entry as Map);
+        if (m['account_id'] != accountId) continue;
+        final createdAt =
+            DateTime.tryParse(m['created_at'] as String? ?? '') ??
+                DateTime.now();
+        items.add(InvestmentHistoryItem(
+          id: m['id'] as String? ?? createdAt.toIso8601String(),
+          kind: InvestmentHistoryKind.correction,
+          date: DateTime(createdAt.year, createdAt.month, createdAt.day),
+          createdAt: createdAt,
+          title: 'Koreksi Data',
+          subtitle: (m['reason'] as String?) ?? 'Koreksi data aset',
+          canSoftDelete: false,
+        ));
+      }
+    }
+
+    items.sort((a, b) {
+      final d = b.date.compareTo(a.date);
+      if (d != 0) return d;
+      return b.createdAt.compareTo(a.createdAt);
+    });
+    return items;
+  }
+
+  Future<void> softDeleteValuation(String valuationId) async {
+    final db = await LocalDb.instance.database;
+    final nowStr = DateTime.now().toIso8601String();
+    await db.update(
+      'asset_valuations',
+      {
+        'deleted_at': nowStr,
+        'updated_at': nowStr,
+        'is_synced': 0,
+      },
+      where: 'id = ?',
+      whereArgs: [valuationId],
+    );
+    Future.microtask(() => SyncService.sync());
+  }
+
+  Future<void> softDeleteHistoryItem(InvestmentHistoryItem item) async {
+    if (!item.canSoftDelete) return;
+    if (item.kind == InvestmentHistoryKind.valuation) {
+      await softDeleteValuation(item.id);
+    } else {
+      await _ledgerService.softDeleteTransaction(item.id);
+    }
   }
 }
