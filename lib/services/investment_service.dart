@@ -72,6 +72,36 @@ class InvestmentService {
   })  : _ledgerService = ledgerService ?? LedgerService(),
         _debtService = debtService ?? DebtService();
 
+  /// Poin X.1: Menentukan apakah aset berbasis unit (emas, saham, crypto, dll).
+  static bool isUnitBasedAsset(Account account) {
+    return (account.unit != null && account.unit!.trim().isNotEmpty) ||
+        (account.quantity != null && account.quantity! > 0);
+  }
+
+  /// Poin X.4: Konsistensi jenis aset dan satuan (jika unit = gram, jenis hanya boleh Emas/Logam).
+  static bool isSubtypeUnitConsistent({String? subtype, String? unit}) {
+    if (unit == null || unit.trim().isEmpty) return true;
+    final u = unit.trim().toLowerCase();
+    if (u == 'gram' || u == 'gr' || u == 'g') {
+      final s = (subtype ?? '').trim().toLowerCase();
+      return s.contains('emas') || s.contains('logam');
+    }
+    return true;
+  }
+
+  /// Poin X.2: Mendeteksi nilai pasar tidak wajar (> 10x modal atau < 0.1x modal).
+  static ({bool needsConfirmation, double ratio}) checkValuationAnomaly({
+    required int modal,
+    required int newMarketValue,
+  }) {
+    if (modal <= 0) {
+      return (needsConfirmation: false, ratio: 1.0);
+    }
+    final ratio = newMarketValue / modal;
+    final isAnomaly = newMarketValue > modal * 10 || ratio < 0.1;
+    return (needsConfirmation: isAnomaly, ratio: ratio);
+  }
+
   Future<List<Account>> getInvestmentAccounts({bool activeOnly = true}) async {
     final all = await _ledgerService.getAccounts(activeOnly: activeOnly);
     return all.where((a) => a.isAssetOrInvestment).toList();

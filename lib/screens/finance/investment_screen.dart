@@ -240,8 +240,13 @@ class InvestmentScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Modal disetor: ${fmt(item.modal)}'
-              '${item.lastValuationDate != null ? '  •  Valuasi: ${DateFormat('d MMM yy', 'id_ID').format(item.lastValuationDate!)}' : ''}',
+              'Modal disetor: ${fmt(item.modal)}',
+              style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+            ),
+            Text(
+              item.lastValuationDate != null
+                  ? 'Nilai terakhir diperbarui: ${DateFormat('d MMM yyyy', 'id_ID').format(item.lastValuationDate!)}'
+                  : 'Nilai terakhir diperbarui: Belum pernah',
               style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
             ),
             if (avgBuy != null)
@@ -272,7 +277,12 @@ class InvestmentScreen extends ConsumerWidget {
                 ),
                 ElevatedButton.icon(
                   icon: const Icon(Icons.trending_up, size: 16),
-                  label: const Text('Perbarui Nilai', style: TextStyle(fontSize: 12)),
+                  label: Text(
+                    InvestmentService.isUnitBasedAsset(acc)
+                        ? 'Perbarui Harga'
+                        : 'Perbarui Nilai',
+                    style: const TextStyle(fontSize: 12),
+                  ),
                   onPressed: () => _showUpdateValuationDialog(context, ref, item),
                 ),
                 TextButton(
@@ -373,6 +383,19 @@ class InvestmentScreen extends ConsumerWidget {
                   ),
                 ),
                 const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amber.shade300),
+                  ),
+                  child: const Text(
+                    'Saldo awal hanya untuk aset yang sudah dimiliki sebelum memakai aplikasi (tidak mengurangi saldo dompet). Untuk pembelian baru, biarkan modal 0 lalu gunakan Beli / Top Up.',
+                    style: TextStyle(fontSize: 11, color: Color(0xFF78350F)),
+                  ),
+                ),
+                const SizedBox(height: 10),
                 Row(
                   children: [
                     Expanded(
@@ -397,6 +420,19 @@ class InvestmentScreen extends ConsumerWidget {
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amber.shade300),
+                  ),
+                  child: const Text(
+                    'Saldo awal hanya untuk aset yang sudah dimiliki sebelum memakai aplikasi (tidak mengurangi saldo dompet). Untuk pembelian baru, biarkan modal 0 lalu gunakan Beli / Top Up.',
+                    style: TextStyle(fontSize: 11, color: Color(0xFF78350F)),
+                  ),
                 ),
                 const SizedBox(height: 10),
                 Row(
@@ -445,13 +481,27 @@ class InvestmentScreen extends ConsumerWidget {
                       );
                       return;
                     }
+                    final subtypeText = subtypeCtrl.text.trim().isEmpty
+                        ? null
+                        : subtypeCtrl.text.trim();
+                    if (!InvestmentService.isSubtypeUnitConsistent(
+                      subtype: subtypeText,
+                      unit: unit,
+                    )) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                              'Satuan "gram" hanya boleh untuk jenis Emas atau Logam. Silakan pilih ulang jenis aset.'),
+                          backgroundColor: Colors.red,
+                        ),
+                      );
+                      return;
+                    }
 
                     final acc = Account.create(
                       name: name,
                       kind: 'investasi',
-                      subtype: subtypeCtrl.text.trim().isEmpty
-                          ? null
-                          : subtypeCtrl.text.trim(),
+                      subtype: subtypeText,
                       platform: platformCtrl.text.trim().isEmpty
                           ? null
                           : platformCtrl.text.trim(),
@@ -725,110 +775,169 @@ class InvestmentScreen extends ConsumerWidget {
     WidgetRef ref,
     InvestmentAssetSummary item,
   ) async {
+    final isUnitBased = InvestmentService.isUnitBasedAsset(item.account);
     final valueCtrl = TextEditingController(text: item.marketValue.toString());
     final qtyCtrl = TextEditingController(
         text: item.account.quantity?.toString() ?? '');
     final unitPriceCtrl = TextEditingController();
     final noteCtrl = TextEditingController();
 
+    void recalcFromUnitPrice() {
+      final q = double.tryParse(qtyCtrl.text.trim().replaceAll(',', '.'));
+      final up = int.tryParse(unitPriceCtrl.text.trim());
+      if (q != null && up != null && up >= 0) {
+        valueCtrl.text = (q * up).round().toString();
+      }
+    }
+
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Perbarui Nilai ${item.account.name}'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (item.account.unit != null || item.account.quantity != null) ...[
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: qtyCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true),
-                        decoration: InputDecoration(
-                          labelText:
-                              'Jumlah (${item.account.unit ?? 'unit'})',
-                          border: const OutlineInputBorder(),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final computedTotal = int.tryParse(valueCtrl.text.trim()) ?? 0;
+          return AlertDialog(
+            title: Text(
+              isUnitBased
+                  ? 'Perbarui Harga ${item.account.name}'
+                  : 'Perbarui Nilai ${item.account.name}',
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (isUnitBased) ...[
+                    Text(
+                      'Jumlah tersimpan: ${item.account.quantity ?? 0} ${item.account.unit ?? 'unit'}',
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey.shade700,
+                          fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: unitPriceCtrl,
+                      keyboardType: TextInputType.number,
+                      autofocus: true,
+                      decoration: InputDecoration(
+                        labelText:
+                            'Harga per ${item.account.unit ?? 'unit'} (Rp)',
+                        border: const OutlineInputBorder(),
+                      ),
+                      onChanged: (_) => setDlgState(recalcFromUnitPrice),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.teal.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        'Pratinjau Nilai Pasar (otomatis): ${currency.format(computedTotal)}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.teal.shade900,
                         ),
-                        onChanged: (_) {
-                          final q = double.tryParse(qtyCtrl.text.trim());
-                          final up = int.tryParse(unitPriceCtrl.text.trim());
-                          if (q != null && up != null) {
-                            valueCtrl.text = (q * up).round().toString();
-                          }
-                        },
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: unitPriceCtrl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: 'Harga/unit (Rp)',
-                          border: OutlineInputBorder(),
-                        ),
-                        onChanged: (_) {
-                          final q = double.tryParse(qtyCtrl.text.trim());
-                          final up = int.tryParse(unitPriceCtrl.text.trim());
-                          if (q != null && up != null) {
-                            valueCtrl.text = (q * up).round().toString();
-                          }
-                        },
+                  ] else ...[
+                    TextField(
+                      controller: valueCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Nilai Pasar Total (Rp)',
+                        border: OutlineInputBorder(),
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 10),
-              ],
-              TextField(
-                controller: valueCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Nilai Pasar Total (Rp)',
-                  border: OutlineInputBorder(),
-                ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: noteCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Catatan (opsional)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: noteCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Catatan (opsional)',
-                  border: OutlineInputBorder(),
-                ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Batal'),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  if (isUnitBased &&
+                      (int.tryParse(unitPriceCtrl.text.trim()) == null ||
+                          int.parse(unitPriceCtrl.text.trim()) <= 0)) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Masukkan harga per unit yang valid.'),
+                        backgroundColor: Colors.red,
+                      ),
+                    );
+                    return;
+                  }
+                  final val = int.tryParse(valueCtrl.text.trim());
+                  if (val == null || val < 0) return;
+
+                  // Poin X.2: Konfirmasi nilai tidak wajar (> 10x atau < 0.1x modal)
+                  final anomaly = InvestmentService.checkValuationAnomaly(
+                    modal: item.modal,
+                    newMarketValue: val,
+                  );
+                  if (anomaly.needsConfirmation) {
+                    final confirmExtreme = await showDialog<bool>(
+                      context: ctx,
+                      builder: (cCtx) => AlertDialog(
+                        title: const Text('Konfirmasi Nilai Tidak Wajar'),
+                        content: Text(
+                          'Nilai pasar ${currency.format(val)} adalah '
+                          '${anomaly.ratio.toStringAsFixed(1)}x dari modal (${currency.format(item.modal)}). Yakin ingin menyimpan?',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(cCtx, false),
+                            child: const Text('Periksa Ulang'),
+                          ),
+                          ElevatedButton(
+                            onPressed: () => Navigator.pop(cCtx, true),
+                            style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.orange.shade800),
+                            child: const Text('Ya, Yakin Simpan',
+                                style: TextStyle(color: Colors.white)),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirmExtreme != true) return;
+                  }
+
+                  final qty =
+                      double.tryParse(qtyCtrl.text.trim().replaceAll(',', '.'));
+                  final up = int.tryParse(unitPriceCtrl.text.trim());
+                  await ref.read(investmentServiceProvider).upsertValuation(
+                        accountId: item.account.id,
+                        date: DateTime.now(),
+                        value: val,
+                        quantity: qty,
+                        unitPrice: up,
+                        note: noteCtrl.text.trim().isEmpty
+                            ? null
+                            : noteCtrl.text.trim(),
+                      );
+                  _invalidateAll(ref);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                },
+                child: const Text('Simpan Nilai'),
               ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final val = int.tryParse(valueCtrl.text.trim());
-              if (val == null || val < 0) return;
-              final qty = double.tryParse(qtyCtrl.text.trim());
-              final up = int.tryParse(unitPriceCtrl.text.trim());
-              await ref.read(investmentServiceProvider).upsertValuation(
-                    accountId: item.account.id,
-                    date: DateTime.now(),
-                    value: val,
-                    quantity: qty,
-                    unitPrice: up,
-                    note: noteCtrl.text.trim().isEmpty
-                        ? null
-                        : noteCtrl.text.trim(),
-                  );
-              _invalidateAll(ref);
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Simpan Nilai'),
-          ),
-        ],
+          );
+        },
       ),
     );
   }

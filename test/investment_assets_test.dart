@@ -281,4 +281,53 @@ void main() {
       throwsArgumentError,
     );
   });
+
+  test('Poin X: validasi aset berbasis unit, konsistensi jenis/gram, dan deteksi nilai > 10x / < 0.1x modal',
+      () {
+    expect(InvestmentService.isUnitBasedAsset(emasAsset), isTrue);
+    final deposito = Account.create(
+      name: 'Deposito',
+      kind: 'investasi',
+      subtype: 'Deposito',
+    );
+    expect(InvestmentService.isUnitBasedAsset(deposito), isFalse);
+
+    // Kasus Treasury: unit gram tidak boleh dipasangkan dengan P2P Lending
+    expect(
+      InvestmentService.isSubtypeUnitConsistent(
+          subtype: 'P2P Lending', unit: 'gram'),
+      isFalse,
+    );
+    expect(
+      InvestmentService.isSubtypeUnitConsistent(subtype: 'Emas', unit: 'gram'),
+      isTrue,
+    );
+    expect(
+      InvestmentService.isSubtypeUnitConsistent(
+          subtype: 'Logam Mulia', unit: 'gram'),
+      isTrue,
+    );
+
+    // Kasus Treasury: 2.203.365 vs modal 3.791 -> > 10x modal (butuh konfirmasi)
+    final highAnomaly = InvestmentService.checkValuationAnomaly(
+      modal: 3791,
+      newMarketValue: 2203365,
+    );
+    expect(highAnomaly.needsConfirmation, isTrue);
+    expect(highAnomaly.ratio, greaterThan(10));
+
+    // < 0.1x modal juga butuh konfirmasi
+    final lowAnomaly = InvestmentService.checkValuationAnomaly(
+      modal: 1000000,
+      newMarketValue: 50000,
+    );
+    expect(lowAnomaly.needsConfirmation, isTrue);
+
+    // Nilai wajar (1.2x modal) tidak memicu konfirmasi
+    final normal = InvestmentService.checkValuationAnomaly(
+      modal: 1000000,
+      newMarketValue: 1200000,
+    );
+    expect(normal.needsConfirmation, isFalse);
+  });
 }
